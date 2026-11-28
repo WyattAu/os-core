@@ -27,6 +27,8 @@ const MARKER_MAGIC_OFF: u8 = 0x38;
 const MARKER_BITS_OFF: u8 = 0x3A;
 /// Single-byte progress stage, written at every milestone.
 const MARKER_STAGE_OFF: u8 = 0x3E;
+/// Exit-path breadcrumb byte (one past the markers word).
+const MARKER_DIAG_OFF: u8 = 0x3F;
 const MARKER_MAGIC: u16 = 0x4F4D; // "OM"
 
 /// Guards against concurrent CMOS access (the PIT ISR could fire mid
@@ -111,6 +113,21 @@ pub fn write_stage(ports: &mut impl PortIo, stage: u8) {
     cmos_write_byte(MARKER_MAGIC_OFF, m[0], ports);
     cmos_write_byte(MARKER_MAGIC_OFF + 1, m[1], ports);
     cmos_write_byte(MARKER_STAGE_OFF, stage, ports);
+    CMOS_LOCK.store(false, Ordering::Relaxed);
+}
+
+/// Exit-path breadcrumb: one byte at 0x3F, sequential writes
+/// overwrite — the last value is the furthest exit step reached
+/// (same monotonic contract as the stage byte). Survives the halt
+/// like the markers; readable from the running OS.
+pub fn write_diag(ports: &mut impl PortIo, v: u8) {
+    if CMOS_LOCK
+        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    cmos_write_byte(MARKER_DIAG_OFF, v, ports);
     CMOS_LOCK.store(false, Ordering::Relaxed);
 }
 

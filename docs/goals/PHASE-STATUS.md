@@ -188,6 +188,20 @@ so.
   silently failed on the full 4-slot scheduler — the chip had been
   depositing frames into the ring the whole time, proven by the
   state-dump beacon: rx1 = 1107-byte frame with First|Last).
+- **M4d closed (2026-11-28, late): the persisted scratch is a VALID
+  omni-tick segment, independently validated from CachyOS.** The
+  exit flush now copies the full 4 KiB static buffer (SegmentBuf
+  keeps its CRC trailer at buffer offset 4092 — the earlier
+  seg_len-bounded flush stranded it, and CachyOS-side validation
+  rejected the segment: CRC stored=0 vs calc). Hardware proof:
+  magic OMTICK\0\0, version 2, record size 32, count 8, CRC trailer
+  stored == zlib-calculated, and all 8 records decoding to coherent
+  ts/instrument/bid/ask — including two interleaved publisher
+  sequences (both the operator PC's restarted publishers were alive
+  during the window; the segment merged them correctly). The tick-
+  to-trade demo on the board is complete end to end: feed in ->
+  Rx ring -> SBE decode -> strategy -> persisted omni-tick segment
+  -> cross-OS verification.
 - **M4c closed (2026-11-28, evening): exact field mapping, verified
   cross-OS.** The persist decode moved to omni-md::frame_to_tick
   (SBE header validated; body fields in the right order) — the
@@ -246,3 +260,37 @@ so.
   the kernel boots, smokes the real SN750 (IDENT + read-consistency
   PASS), writes battery-backed markers, and exits through the verified
   reset path, unattended, every time.
+
+## 2026-11-28 — M4d closed: tick-to-trade persistence verified on hardware (cycle 22)
+
+The "missing late beacons" mystery (exit-path RX summary, DUMP and
+PERSIST beacons never reached the collector since 19:44 while the
+first 14 always did) is root-caused and fixed: the rx-summary beacon
+built its message into a 64-byte stack buffer with unbounded literal
+writes; the TSC instrumentation added `lat=/max=/n=/cpus=` fields,
+pushing real content to 81–100+ bytes — a guaranteed stack smash
+between the 0xB1 breadcrumb and the beacon send, clobbering
+`ports`/`uart` locals, faulting the CPU (triple fault → auto-reboot,
+which is why the board always came back) before any late beacon,
+flush, or stage update. 19:20 was the last run before the lat/cpus
+fields landed (content 56 B ≤ 64 — fit). Even all-zero values
+overflow (68 > 64); the QEMU gates tolerated the corruption
+harmlessly. Fix: tag buffer 64 → 128.
+
+Evidence cycle (20:34, binary 3f6c3438, unattended):
+- Beacons: full set — boot ×14, `OMNIOSK RX: 7 feed, 6 dec, 6 trades
+  bid=4295047900`, `OMNIOSK PERSIST: seg 7 ticks, 8 sectors PASS`.
+- CMOS exit diagnostics (new): markers byte1/2/3 = feed 7 / ring 8 /
+  tx-status 0b111 (all three exit beacons left the chip); 0x3F = 0xB8
+  (flush passed with read-back verify).
+- Disk: p3 sector 64 = fresh 7-tick segment, CRC 0x7fea2c15 stored ==
+  computed (CachyOS-side zlib decode, independent of the kernel).
+- Instrumentation added this tranche: `cmos::write_diag` (0x3F
+  breadcrumb), exit-path breadcrumbs 0xB1–0xBA, final markers word
+  repacked with RX counters and per-beacon TX outcomes.
+- GOP framebuffer path in (fb.rs + mb2 framebuffer/RSDP tags +
+  mbi_ptr): serial byte stream mirrors to the UEFI panel when the
+  multiboot2 tag validates — screen evidence without a GPU driver.
+- Note: lat=/cpus= fields still report 0 — the LAT/CPU_COUNT hooks in
+  task_rx/MADT are wired to the atomics but not yet fed (next
+  tranche).

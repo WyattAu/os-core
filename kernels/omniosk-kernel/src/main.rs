@@ -16,6 +16,7 @@
 #![no_main]
 
 mod cmos;
+mod fb;
 mod nvme;
 mod rtl8168;
 mod vga;
@@ -60,11 +61,15 @@ global_asm! {
         .long 0                             /* arch: i386 */
         .long mb2_header_end - mb2_header   /* header length */
         .long -(0xE85250D6 + mb2_header_end - mb2_header) /* checksum */
-        /* information request tag: the memory map (required) */
+        /* information request tag: memory map (required), framebuffer
+           info (8: the GOP linear framebuffer Limine/OVMF hands off),
+           ACPI 2.0 RSDP (15: replaces the low-memory signature scan) */
         .short 1                            /* type */
         .short 0                            /* flags */
-        .long 12                            /* size (raw, unpadded) */
+        .long 20                            /* size (raw, unpadded) */
         .long 6                             /* MBI tag 6: memory map */
+        .long 8                             /* MBI tag 8: framebuffer info */
+        .long 15                            /* MBI tag 15: ACPI 2.0 RSDP */
         .long 0                             /* pad: stride to the next 8 */
         /* entry address tag */
         .short 3                            /* type */
@@ -94,6 +99,10 @@ global_asm! {
     .align 4
     .global boot_kind
     boot_kind:
+        .long 0
+
+    .global mbi_ptr
+    mbi_ptr:
         .long 0
 
     /* identity page tables: pml4[0|1] -> pdpt[0|1] -> 1 GiB pages.
@@ -368,6 +377,9 @@ extern "C" {
     /// isa-debug-exit), 2 = multiboot2 (GRUB/ISO, halts — the smoke
     /// gate watches the serial log instead of the exit code).
     static boot_kind: u32;
+    /// Written by the trampoline on the multiboot2 path: EBX at the
+    /// 32-bit entry = physical address of the multiboot2 info.
+    static mbi_ptr: u32;
     /// Linker-script symbol (kern.ld): end of the kernel image.
     static __bss_end: u8;
 }
@@ -1331,9 +1343,11 @@ impl PortIo for RawPorts {
     fn out(&mut self, port: u16, value: u8) {
         // The VGA mirror: COM1's data port is the console byte
         // stream; the screen shows it where no UART exists (the
-        // hardware target has no 16550).
+        // hardware target has no 16550). The GOP framebuffer mirrors
+        // the same stream when the firmware provided a linear panel.
         if port == COM1 && value != 0 {
             vga::vga_write_byte(value);
+            fb::write_byte(value);
         }
         // SAFETY: kernel-only module; COM1 and the debug-exit port are
         // unclaimed by anything else on this machine by construction.
@@ -1710,6 +1724,13 @@ extern "C" fn kernel_main() -> ! {
         usize::from(matches!(boot_protocol(), 2 | 3)),
         core::sync::atomic::Ordering::Relaxed,
     );
+    // GOP framebuffer: the multiboot2 path hands the MBI (with the
+    // framebuffer tag requested in the mb2 header); PVH/OTA boots
+    // have no MBI — the mirror stays off (serial-only).
+    if boot_protocol() == 2 {
+        let mbi = unsafe { core::ptr::addr_of!(mbi_ptr).read_volatile() };
+        fb::init(mbi as usize);
+    }
     if let Some(bits) = cmos::read_markers(&mut ports) {
         uart.write_str("CMOS: prior hardware run markers=0x");
         write_hex32(&mut uart, bits);
@@ -2328,11 +2349,18 @@ extern "C" fn kernel_main() -> ! {
     // ---- receive summary: the last beacon reports what the ring saw
     // over the whole run (the rxcheck task has been polling since the
     // scheduler started) ----
+    // Exit beacon outcomes for the final CMOS diagnostics word.
+    let mut tx_rx_ok = false;
+    let mut tx_dump_ok = false;
+    let mut tx_persist_ok = false;
     if let Some(nic) = (unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() }) {
+        // Exit-path breadcrumb: 0xB1 = rx-summary block entered (the
+        // NIC handoff held).
+        cmos::write_diag(&mut ports, 0xB1);
         use core::sync::atomic::Ordering;
         let rx_n = RX_FRAMES.load(Ordering::Relaxed);
         let rx_f = RX_FEED.load(Ordering::Relaxed);
-        let mut tag = [0u8; 64];
+        let mut tag = [0u8; 128];
         let mut i = 0usize;
         for c in b"OMNIOSK RX: " {
             tag[i] = *c;
@@ -2384,7 +2412,10 @@ extern "C" fn kernel_main() -> ! {
             CPU_COUNT.load(core::sync::atomic::Ordering::Relaxed),
         );
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK RX");
-        beacon(nic, &mut uart, tag_str);
+        tx_rx_ok = beacon(nic, &mut uart, tag_str);
+        // 0xB2 = rx-summary send refused, 0xB3 = at least one send
+        // took the descriptor.
+        cmos::write_diag(&mut ports, if tx_rx_ok { 0xB3 } else { 0xB2 });
         // The full-chip state dump: one big beacon, hex dwords.
         let mut hexbuf = [0u8; 132];
         let n = nic.hex_state(&mut hexbuf[8..]);
@@ -2393,8 +2424,10 @@ extern "C" fn kernel_main() -> ! {
         }
         let _ = n;
         if let Ok(s) = core::str::from_utf8(&hexbuf[..n + 8]) {
-            beacon(nic, &mut uart, s);
+            tx_dump_ok = beacon(nic, &mut uart, s);
         }
+        // 0xB4 = dump send refused (or hex invalid), 0xB5 = sent.
+        cmos::write_diag(&mut ports, if tx_dump_ok { 0xB5 } else { 0xB4 });
         uart.write_str("RX: ");
         uart.write_str(tag_str);
         uart.write_str("\n");
@@ -2417,6 +2450,8 @@ extern "C" fn kernel_main() -> ! {
         let scratch = SCRATCH_START.load(core::sync::atomic::Ordering::Relaxed);
         let sectors = 4096 / 512;
         if sectors > 0 && scratch > 0 {
+            // 0xB6 = flush gate passed (scratch known, flush entered).
+            cmos::write_diag(&mut ports, 0xB6);
             // SAFETY: read-only view of the sealed segment (header +
             // records + CRC trailer), bounded by the buffer size.
             let written = unsafe {
@@ -2449,6 +2484,9 @@ extern "C" fn kernel_main() -> ! {
                         && rb == written[..512];
                 }
             }
+            // 0xB7 = flush failed mid-loop or read-back mismatch,
+            // 0xB8 = all sectors written and verified.
+            cmos::write_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
             let mut tag = [0u8; 64];
             let mut i = 0usize;
             for c in b"OMNIOSK PERSIST: seg " {
@@ -2467,13 +2505,39 @@ extern "C" fn kernel_main() -> ! {
             }
             let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK PERSIST");
             if let Some(nic) = (unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() }) {
-                beacon(nic, &mut uart, tag_str);
+                tx_persist_ok = beacon(nic, &mut uart, tag_str);
             }
+            // 0xB9 = persist beacon refused, 0xBA = sent; then the
+            // flush outcome is re-written so 0x3F ends on it.
+            cmos::write_diag(&mut ports, if tx_persist_ok { 0xBA } else { 0xB9 });
+            cmos::write_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
             uart.write_str(tag_str);
             uart.write_str("\n");
         }
     }
 
+    // Exit diagnostics: repack the boot marker word with the RX
+    // counters and exit-beacon outcomes in the echo slots (byte1 =
+    // feed frames seen, byte2 = total ring frames, byte3 = tx-status
+    // bits: b0 rx-summary sent, b1 dump sent, b2 persist sent). The
+    // boot claim bits survive in the low 16 bits. 0x3F holds the
+    // flush breadcrumb (0xB8 pass / 0xB7 fail / 0xB6 gate skipped /
+    // 0xB1..0xB5 = died earlier in the exit path).
+    let bits16 = cmos::read_markers(&mut ports).map_or(0u32, |m| m & 0xFFFF);
+    let rx_frames = RX_FRAMES.load(core::sync::atomic::Ordering::Relaxed);
+    let rx_feed = RX_FEED.load(core::sync::atomic::Ordering::Relaxed);
+    let tx_status = u8::from(tx_rx_ok)
+        | (u8::from(tx_dump_ok) << 1)
+        | (u8::from(tx_persist_ok) << 2);
+    cmos::write_markers(
+        &mut ports,
+        cmos::pack_markers(
+            bits16,
+            (rx_feed & 0xFF) as u8,
+            (rx_frames & 0xFF) as u8,
+            tx_status,
+        ),
+    );
     cmos::write_stage(&mut ports, cmos::STAGE_VERDICT);
     machine_exit(&mut ports, &mut uart, 31)
 }
