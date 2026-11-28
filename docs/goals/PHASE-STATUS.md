@@ -366,3 +366,28 @@ PIT, not ACPI).
   anticipate a fourth handoff; the trampoline needs a long-mode
   entry variant (Limine native enters at the ELF entry in long mode,
   not the mb2 32-bit handoff).
+
+## 2026-11-28 — native-seam feasibility probed; design accepted (ADR-0023)
+
+The Limine-native seam (the cpus/GOP/SMP front door) is scoped by
+measurement, not guesswork:
+
+- Limine ALWAYS slides lower-half executables (slide >= 0xffffffff8
+  0000000 - min_vaddr); our identity-linked kernel has baked absolute
+  addresses, so a slide breaks the image. Base revision 0's 4-GiB
+  identity map covers devices/heap/DMA but not the image itself.
+- Probe: `relocation-model=pic` builds clean but emits ZERO
+  relocations (--no-pie resolves statically) — PIC codegen is not
+  slide support.
+- mb2 headers need 32-bit absolute entry tags; PIE rejects them —
+  one ELF cannot serve both.
+- Decision (ADR-0023): a SEPARATE native artifact linked at
+  0xffffffff80000000 (slide 0), base revision 0 identity map for
+  everything physical, `va2pa()` at the few image-resident DMA
+  boundaries, requests = entry/framebuffer/memory-map/RSDP/MP.
+  `limine_smp` lands AP startup inside this seam. New gate
+  qemu-limine-native.sh + hardware limine.conf switch to
+  `protocol: limine`.
+- Immediate payoff queue for the first native cycle: cpus=4 on the
+  i5-7400, real memory-map heap, GOP panel active, and the first
+  native serial line `LIMINE4 OK`.
