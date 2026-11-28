@@ -345,6 +345,41 @@ pub fn mbi_rsdp_reclaim(mbi: usize) -> usize {
     0
 }
 
+/// Lists the MBI tags (type, size), bounded to 16 entries — the
+/// serial diagnostic that says which tags the bootloader actually
+/// provides (Limine-mb2 has proven stingy: no memory map at all).
+pub fn mbi_tag_list(mbi: usize) -> [(u32, u32); 16] {
+    let mut out = [(0u32, 0u32); 16];
+    let mut n = 0usize;
+    if mbi == 0 {
+        return out;
+    }
+    let mut size_bytes = [0u8; 4];
+    // SAFETY: MBI total size (u32 at offset 0), read-only.
+    unsafe { core::ptr::copy_nonoverlapping(mbi as *const u8, size_bytes.as_mut_ptr(), 4) };
+    let total = u32::from_le_bytes(size_bytes) as usize;
+    let mut off = 8usize;
+    while off + 8 <= total && n < 16 {
+        let mut tb = [0u8; 4];
+        let mut sb = [0u8; 4];
+        // SAFETY: MBI tag header, read-only.
+        unsafe {
+            core::ptr::copy_nonoverlapping((mbi + off) as *const u8, tb.as_mut_ptr(), 4);
+            core::ptr::copy_nonoverlapping((mbi + off + 4) as *const u8, sb.as_mut_ptr(), 4);
+        }
+        let t = u32::from_le_bytes(tb);
+        let s = u32::from_le_bytes(sb);
+        if t == 0 {
+            out[n] = (0, s);
+            break;
+        }
+        out[n] = (t, s);
+        n += 1;
+        off += (s as usize + 7) & !7;
+    }
+    out
+}
+
 /// Renders one 3x5 glyph scaled 2x (6x10 px) at pixel (x0, y0).
 // SAFETY: callers bound x0/y0 to the framebuffer surface; each write
 // is one 32-bit pixel inside the reported pitch/height.
