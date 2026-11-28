@@ -25,6 +25,7 @@ pub struct NvmePages {
     pub iocq: usize,
 }
 
+#[allow(dead_code)] // queue capacity contract; doorbells use the runtime qsize
 const QSIZE: usize = 4;
 /// I/O queue capacity. DISCOVERY (2026-11-14): QEMU rejects an SQ/CQ
 /// doorbell value >= queue size (`new_tail >= sq->size` in
@@ -91,7 +92,7 @@ fn submit(
     // a raw tail+1 at the last slot rings `qsize`, which the device
     // rejects as beyond the queue (found by the OTA gate: the 64th
     // staged-read I/O hung). The shadow head disambiguates full/empty.
-    mmio32w(bar, sq_db_off, (((tail as u32) + 1) % qsize as u32));
+    mmio32w(bar, sq_db_off, ((tail as u32) + 1) % qsize as u32);
 }
 
 /// Polls the CQE at `idx` until its phase bit matches `phase` (bounded);
@@ -145,6 +146,7 @@ fn write_hex(uart: &mut Serial<RawPorts>, v: u32) {
 
 /// Live device state after `init`: the BAR, the DMA pages, and the
 /// queue cursors the I/O operations advance. Built by `smoke` once the
+#[allow(dead_code)] // asq/acq echo fields are discovery-documented wire
 /// I/O queues exist; consumed by `read_lba`/`write_lba`.
 pub struct NvmeSession {
     pub bar: usize,

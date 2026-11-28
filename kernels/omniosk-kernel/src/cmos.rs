@@ -178,6 +178,7 @@ pub fn read_markers(ports: &mut impl PortIo) -> Option<u32> {
 }
 
 /// Clears the marker magic (a fresh hardware run starts clean).
+#[allow(dead_code)] // fresh-run prep API; not called from the boot path
 pub fn clear_markers(ports: &mut impl PortIo) {
     let zero = 0u16.to_le_bytes();
     if CMOS_LOCK

@@ -603,6 +603,7 @@ use omni_task::{Scheduler, TaskCtx, TaskFlow};
 
 extern "C" {
     fn timer_stub();
+    #[allow(dead_code)] // asm symbol kept for the IDT fault ladder
     fn spurious_stub();
     fn fault_stub_ud();
     fn fault_stub_df();
@@ -1189,9 +1190,9 @@ fn task_blockcheck(ctx: &mut TaskCtx) -> TaskFlow {
     let mut dbg = Serial::new(RawPorts, COM1);
     // SAFETY: dispatch context (IF cleared, no reentrancy); the static
     // is the sole owner of the session (same pattern as SCHED).
-    let session = unsafe { core::ptr::addr_of_mut!(NVME_SESSION) };
+    let session = core::ptr::addr_of_mut!(NVME_SESSION);
     let present = unsafe { (*session).as_mut().is_some() };
-    let session_addr = unsafe { core::ptr::addr_of!(NVME_SESSION) } as usize;
+    let session_addr = core::ptr::addr_of!(NVME_SESSION) as usize;
     let session_some = unsafe { (*session).as_ref().is_some() };
     let inner_addr = unsafe {
         core::ptr::addr_of!(NVME_SESSION)
@@ -1328,7 +1329,7 @@ fn task_retire(_ctx: &mut TaskCtx) -> TaskFlow {
 /// initialized once by kernel_main before `sti` and never moved.
 fn sched_isr_tick() {
     // SAFETY: see fn docs.
-    let sched = unsafe { core::ptr::addr_of_mut!(SCHED) };
+    let sched = core::ptr::addr_of_mut!(SCHED);
     // SAFETY: see fn docs.
     if let Some(s) = unsafe { (*sched).as_mut() } {
         s.tick();
@@ -1341,11 +1342,11 @@ fn timer_start() {
     // to-usize casts are the IDT idiom: the address IS the payload.
     #[allow(clippy::fn_to_numeric_cast_any)]
     {
-        idt_set(0x50, timer_stub as usize);
-        idt_set(0x06, fault_stub_ud as usize);
-        idt_set(0x08, fault_stub_df as usize);
-        idt_set(0x0D, fault_stub_gp as usize);
-        idt_set(0x0E, fault_stub_pf as usize);
+        idt_set(0x50, timer_stub as *const () as usize);
+        idt_set(0x06, fault_stub_ud as *const () as usize);
+        idt_set(0x08, fault_stub_df as *const () as usize);
+        idt_set(0x0D, fault_stub_gp as *const () as usize);
+        idt_set(0x0E, fault_stub_pf as *const () as usize);
     }
     // SAFETY: IDT is a static owned by the boot thread before `sti`.
     unsafe {
@@ -1473,6 +1474,7 @@ fn machine_exit(ports: &mut RawPorts, uart: &mut Serial<RawPorts>, code: u8) -> 
         core::arch::asm!("int3", options(nostack, noreturn));
     }
     // Unreachable on real hardware; keeps the `-> !` contract.
+    #[allow(unreachable_code)]
     loop {
         core::hint::spin_loop();
     }
@@ -1491,7 +1493,9 @@ const TRAMPOLINE: usize = 0x0180_0000;
 /// The EAX value the boot entry accepts for the update-loaded
 /// hardware profile (boot_kind 3).
 const UPDATE_MAGIC: u32 = 0x5550_4441; // "UPDA"
-/// The maximum staged ELF size (512 KiB).
+/// The maximum staged ELF size (512 KiB). The cap is enforced in
+/// `elf_valid` via a literal; kept as the format contract.
+#[allow(dead_code)]
 const MAX_UPDATE: usize = 512 * 1024;
 /// The segment table offset within the trampoline page: past the
 /// 0x56-byte code block, aligned. Entries are 16 bytes.
@@ -1500,6 +1504,7 @@ const TABLE_OFF: usize = 0x60;
 /// 8-entry table at 0x60..0xE0, within the 4 KiB page).
 const FWORD_OFF: usize = 0xF0;
 /// The maximum segment entries the table holds (8 × 16 = 0x80 bytes).
+#[allow(dead_code)]
 const MAX_SEGS: usize = 8;
 
 /// Validates the staged ELF64 header (magic, 64-bit, LE, x86-64).
@@ -1545,22 +1550,6 @@ unsafe fn rd16(image: *const u8, off: usize) -> u16 {
 /// and the entry point is nonzero. The emission strides program
 /// headers at exactly 56 bytes, so `e_phentsize` must be 56.
 ///
-/// SAFETY: `image` holds `size` readable bytes in the identity map.
-unsafe fn elf_loadable(image: *const u8, size: usize) -> bool {
-    // SAFETY: fixed low offsets into the staged image.
-    unsafe {
-        let e_entry = rd64(image, 0x18) as usize;
-        let e_phoff = rd64(image, 0x20) as usize;
-        let e_phentsize = usize::from(rd16(image, 0x36));
-        let e_phnum = usize::from(rd16(image, 0x38));
-        e_entry != 0
-            && e_phentsize == 56
-            && e_phnum > 0
-            && e_phnum <= MAX_SEGS
-            && e_phoff + e_phnum * 56 <= size
-    }
-}
-
 /// Walks the staged ELF's PT_LOAD program headers into the trampoline
 /// segment table: 16-byte entries of (dst, src, filesz, memsz) u32s
 /// at `tramp + TABLE_OFF`. Returns (count, entry), or None when any
@@ -2220,7 +2209,7 @@ extern "C" fn kernel_main() -> ! {
         // Hand the live session (if any) to the blockcheck task (the
         // omni-task/omni-block composition on bare metal). Moving out
         // of the option: the local is dead past this point.
-        let handed = if let Some(session) = nvme_session.take() {
+        if let Some(session) = nvme_session.take() {
             // SAFETY: single-threaded boot context; the static is the
             // sole owner of the session past this point.
             unsafe { core::ptr::addr_of_mut!(NVME_SESSION).write(Some(session)) };
@@ -2239,12 +2228,6 @@ extern "C" fn kernel_main() -> ! {
             uart.write_str(" tail=");
             write_hex32(&mut uart, hs.2 as u32);
             uart.write_str("\n");
-            true
-        } else {
-            false
-        };
-        if !handed && nvme_ok {
-            nvme_ok = false; // session lost: the task cannot verify
         }
     }
 
@@ -2314,7 +2297,7 @@ extern "C" fn kernel_main() -> ! {
     // init would be gated on SCHED already being Some — the exact bug
     // this block shipped with (as_mut on None silently skipped the
     // whole setup; the ISR skipped dispatch; TASK FAIL all zeros).
-    let sched = unsafe { core::ptr::addr_of_mut!(SCHED) };
+    let sched = core::ptr::addr_of_mut!(SCHED);
     let mut fresh = Scheduler::new();
     let _ = fresh.spawn("blink", task_blink);
     let _ = fresh.spawn("retire", task_retire);
@@ -2330,7 +2313,6 @@ extern "C" fn kernel_main() -> ! {
     let deadline = TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) + 400;
     let mut rotation_ok = false;
     let mut retire_ok = false;
-    let mut sleeper_ok = false;
     // The blockcheck task retires after 3 OK reads or on the first
     // failure — the window must wait for its contract to close too
     // (restored: the 53fa571 cleanup dropped it and the window then
@@ -2427,12 +2409,11 @@ extern "C" fn kernel_main() -> ! {
     let mut tx_rx_ok = false;
     let mut tx_dump_ok = false;
     let mut tx_persist_ok = false;
-    if let Some(nic) = (unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() }) {
+    if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
         // Exit-path breadcrumb: 0xB1 = rx-summary block entered (the
         // NIC handoff held).
         cmos::write_diag(&mut ports, 0xB1);
         use core::sync::atomic::Ordering;
-        let rx_n = RX_FRAMES.load(Ordering::Relaxed);
         let rx_f = RX_FEED.load(Ordering::Relaxed);
         let mut tag = [0u8; 128];
         let mut i = 0usize;
@@ -2513,11 +2494,8 @@ extern "C" fn kernel_main() -> ! {
     // read-back of the first written sector. Independent verification:
     // CachyOS reads /dev/nvme0n1p3 afterwards.
     {
-        use omni_block::BlockDevice;
-        // SAFETY: sole owner (same pattern as the blockcheck task).
-        let mut session = unsafe { (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut() };
         // SAFETY: static mut, sole writer (task_rx) — read-only here.
-        let seg = unsafe { core::ptr::addr_of!(SEG_BUF) };
+        let seg = core::ptr::addr_of!(SEG_BUF);
         let count = u32::from_le_bytes(
             unsafe { core::ptr::read_volatile(seg.cast::<u8>().add(12).cast::<[u8; 4]>()) },
         );
@@ -2578,7 +2556,7 @@ extern "C" fn kernel_main() -> ! {
                 i += 1;
             }
             let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK PERSIST");
-            if let Some(nic) = (unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() }) {
+            if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
                 tx_persist_ok = beacon(nic, &mut uart, tag_str);
             }
             // 0xB9 = persist beacon refused, 0xBA = sent; then the

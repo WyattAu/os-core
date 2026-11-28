@@ -101,19 +101,4 @@ pub fn vga_write_byte(b: u8) {
     }
 }
 
-/// Mirrors a whole byte stream.
-pub fn vga_write_str(s: &str) {
-    for b in s.bytes() {
-        vga_write_byte(b);
-    }
-}
 
-/// Clears the text page and homes the cursor.
-pub fn vga_clear() {
-    // SAFETY: fixed VGA buffer, page bounds.
-    unsafe {
-        core::ptr::write_bytes(VGA_BUF as *mut u8, 0, COLS * ROWS * 2);
-    }
-    COL.store(0, Ordering::Relaxed);
-    ROW.store(0, Ordering::Relaxed);
-}

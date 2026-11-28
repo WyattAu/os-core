@@ -444,9 +444,3 @@ pub fn write_byte(b: u8) {
     CUR_X.store(x + 8, Ordering::Relaxed);
 }
 
-/// Mirrors a whole serial byte stream.
-pub fn write_str(s: &str) {
-    for b in s.bytes() {
-        write_byte(b);
-    }
-}

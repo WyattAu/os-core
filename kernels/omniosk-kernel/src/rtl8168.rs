@@ -143,6 +143,7 @@ unsafe impl Sync for Nic {}
 const RX_RING_DESCS: usize = 8;
 const RX_BUF_SIZE: u32 = 4096;
 
+#[allow(dead_code)] // canary accessors document the CMOS echo contract
 impl Nic {
     /// The 8168's MMIO register file is only reliably readable with
     /// dword accesses: byte reads returned zeros for the MAC (IDR0-5)
