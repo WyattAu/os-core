@@ -856,6 +856,18 @@ static LAST_BID: core::sync::atomic::AtomicU64 =
 static PREV_VALID: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
+/// The scratch partition's start LBA, discovered by the GPT scan in
+/// the write smoke and used by the exit-time tick flush.
+static SCRATCH_START: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// The persistence buffer: decoded feed ticks in omni-tick's 32-byte
+/// wire record format (ts, instrument, flags, bid, ask), flushed to
+/// the scratch partition at exit. 128 records = 4 KiB = 8 sectors.
+static mut TICK_BUF: [u8; 4096] = [0u8; 4096];
+static TICK_N: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
 /// The NIC handoff to the receive task (same static-mut pattern as
 /// NVME_SESSION: the boot thread owns it until the verdict, then the
 /// PIT-dispatched task polls the ring through this static).
@@ -903,6 +915,29 @@ fn task_rx(_ctx: &mut TaskCtx) -> TaskFlow {
             let prev = PREV_VALID.load(Ordering::Relaxed);
             let prev_bid = LAST_BID.load(Ordering::Relaxed);
             let prev_opt = if prev { Some(prev_bid) } else { None };
+            // Persistence: every DECODED tick (independent of the
+            // strategy's opinion) lands in the omni-tick record buffer.
+            if let Some(tick) = omni_tick::Tick::decode(&buf[50..82]) {
+                let n = TICK_N.load(Ordering::Relaxed);
+                if n < 128 {
+                    // SAFETY: static mut with a sole writer (task_rx in
+                    // the PIT dispatch — no reentrancy); the index is
+                    // bounded at 128 and the record is 32 bytes.
+                    unsafe {
+                        let slot = core::ptr::addr_of_mut!(TICK_BUF)
+                            .cast::<u8>()
+                            .add(n * omni_tick::TICK_SIZE);
+                        // SAFETY: bounded at 128 records x 32 bytes,
+                        // well inside the 4096-byte buffer.
+                        let dst = core::slice::from_raw_parts_mut(
+                            slot,
+                            omni_tick::TICK_SIZE,
+                        );
+                        tick.encode(dst);
+                    }
+                    TICK_N.store(n + 1, Ordering::Relaxed);
+                }
+            }
             if let Some((side, _tick)) = omni_md::strategy::decide(&buf[42..82], prev_opt) {
                 FEED_DEC.fetch_add(1, Ordering::Relaxed);
                 if side == omni_md::strategy::Side::Buy || side == omni_md::strategy::Side::Sell
@@ -1767,6 +1802,9 @@ extern "C" fn kernel_main() -> ! {
                                 .is_ok()
                             && rb == p2;
                         write_ok = ok;
+                        if ok {
+                            SCRATCH_START.store(s_start, core::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     uart.write_str(if write_ok {
                         "OMNIOSK NVME WRITE PASS (scratch)\n"
@@ -2146,6 +2184,82 @@ extern "C" fn kernel_main() -> ! {
         uart.write_str("RX: ");
         uart.write_str(tag_str);
         uart.write_str("\n");
+    }
+
+    // ---- M4b: persist the decoded feed ticks to the scratch ----
+    // The records are omni-tick wire format (32 B each), flushed to
+    // SCRATCH_START + 64.. via the proven write path and verified by
+    // read-back of the first written sector. Independent verification:
+    // CachyOS reads /dev/nvme0n1p3 afterwards.
+    {
+        use omni_block::BlockDevice;
+        // SAFETY: sole owner (same pattern as the blockcheck task).
+        let mut session = unsafe { (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut() };
+        let n = TICK_N.load(core::sync::atomic::Ordering::Relaxed);
+        let scratch = SCRATCH_START.load(core::sync::atomic::Ordering::Relaxed);
+        let sectors = if n == 0 { 0 } else { (n * 32).div_ceil(512) };
+        if sectors > 0 && scratch > 0 {
+            // SAFETY: static mut, sole writer (task_rx) — read-only
+            // here via addr_of.
+            let buf = unsafe { core::ptr::addr_of!(TICK_BUF) };
+            let base = scratch + 64;
+            let mut all_ok = true;
+            for i in 0..sectors {
+                let mut sec = [0u8; 512];
+                let off = i * 512;
+                let take = core::cmp::min(512, n * 32 - off);
+                // SAFETY: within the 4096-byte buffer (sectors <= 8).
+                sec[..take].copy_from_slice(unsafe {
+                    core::slice::from_raw_parts(
+                        (buf as *const u8).add(off),
+                        take,
+                    )
+                });
+                if session
+                    .as_mut()
+                    .map_or(true, |s| s.write_lba(base + i as u64, &sec).is_err())
+                {
+                    all_ok = false;
+                    break;
+                }
+            }
+            let mut rb = [0u8; 512];
+            let cmp_len = core::cmp::min(512, n * 32);
+            // SAFETY: read-only view of the record buffer.
+            let written = unsafe {
+                core::slice::from_raw_parts(
+                    core::ptr::addr_of!(TICK_BUF).cast::<u8>(),
+                    cmp_len,
+                )
+            };
+            if all_ok {
+                all_ok = session.as_mut().map_or(false, |s| {
+                    s.read_lba(base, &mut rb).is_ok()
+                }) && rb[..cmp_len] == *written;
+            }
+            let mut tag = [0u8; 64];
+            let mut i = 0usize;
+            for c in b"OMNIOSK PERSIST: " {
+                tag[i] = *c;
+                i += 1;
+            }
+            i += push_dec(&mut tag[i..], n);
+            for c in b" ticks, " {
+                tag[i] = *c;
+                i += 1;
+            }
+            i += push_dec(&mut tag[i..], sectors);
+            for c in (if all_ok { b" sectors PASS" } else { b" sectors FAIL" }).iter() {
+                tag[i] = *c;
+                i += 1;
+            }
+            let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK PERSIST");
+            if let Some(nic) = (unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() }) {
+                beacon(nic, &mut uart, tag_str);
+            }
+            uart.write_str(tag_str);
+            uart.write_str("\n");
+        }
     }
 
     cmos::write_stage(&mut ports, cmos::STAGE_VERDICT);
