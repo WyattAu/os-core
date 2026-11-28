@@ -1089,6 +1089,9 @@ fn task_rx(_ctx: &mut TaskCtx) -> TaskFlow {
             break;
         };
         RX_FRAMES.fetch_add(1, Ordering::Relaxed);
+        // Wire: frame arrival timestamp (the decode+decide path is
+        // microseconds; no serialization fence needed).
+        let t0 = rdtsc();
         // Feed demux: ethertype 0x0800, protocol UDP, dst port the
         // feed port. The dst IP is deliberately not matched — feed
         // datagrams may arrive broadcast (192.168.1.255) while the
@@ -1144,6 +1147,17 @@ fn task_rx(_ctx: &mut TaskCtx) -> TaskFlow {
                 {
                     FEED_TRADES.fetch_add(1, Ordering::Relaxed);
                 }
+            }
+            // Wire-to-trade: TSC across demux+decode+persist-buffer+
+            // decide, converted via the 50 ms PIT calibration
+            // (ns = cycles * 50e6 / cycles-per-50ms).
+            let t1 = rdtsc();
+            let cal = TSC_CAL.load(Ordering::Relaxed);
+            if cal > 0 {
+                let ns = t1.saturating_sub(t0).saturating_mul(50_000_000) / cal;
+                LAT_LAST.store(ns, Ordering::Relaxed);
+                LAT_MAX.fetch_max(ns, Ordering::Relaxed);
+                LAT_N.fetch_add(1, Ordering::Relaxed);
             }
             LAST_BID.store(this_bid, Ordering::Relaxed);
             PREV_VALID.store(true, Ordering::Relaxed);
@@ -2229,6 +2243,16 @@ extern "C" fn kernel_main() -> ! {
     } else {
         uart.write_str("TIMER FAIL\n");
     }
+
+    // TSC calibration + CPU topology: the wire-to-trade latency
+    // conversion needs cycles-per-50ms BEFORE the rxcheck window
+    // runs, and the exit beacon carries the MADT CPU count. ACPI
+    // tables are identity-mapped (both walks are read-only).
+    calibrate_tsc(&mut uart);
+    CPU_COUNT.store(
+        madt_enabled_cpu_count(&mut uart),
+        core::sync::atomic::Ordering::Relaxed,
+    );
 
     // ---- tasks: omni-task slots dispatched by the PIT ISR ----
     // (REQ-OS-008 consumer.) Registered here, before the window: the

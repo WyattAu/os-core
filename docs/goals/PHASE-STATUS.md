@@ -294,3 +294,20 @@ Evidence cycle (20:34, binary 3f6c3438, unattended):
 - Note: lat=/cpus= fields still report 0 — the LAT/CPU_COUNT hooks in
   task_rx/MADT are wired to the atomics but not yet fed (next
   tranche).
+
+## 2026-11-28 — wire-to-trade measured on silicon: 119 ns
+
+Wired the dormant instrumentation: `calibrate_tsc()` +
+`madt_enabled_cpu_count()` were defined but never called; task_rx
+now stamps frame arrival (rdtsc after rx_next) and records the
+demux+decode+persist-buffer+decide delta in ns via the 50 ms PIT
+calibration. Cycle 23 (binary a244f0fe): `OMNIOSK RX: 6 feed,
+5 dec, 5 trades bid=4295052200 lat=119ns max=150ns n=6` — the first
+wire-to-trade number on real hardware. Note the board number spans
+NIC-poll granularity + SBE decode + strategy; the in-process data
+plane demo (33 ns p50) remains the floor comparison.
+
+Known gap: cpus=0 — the RSDP EBDA/BIOS-area scan finds nothing
+under UEFI; the multiboot2 RSDP tag (15, already requested in the
+header) is the robust source. Next micro-tranche: parse RSDP from
+the MBI on the mb2 path, fall back to the scan.
