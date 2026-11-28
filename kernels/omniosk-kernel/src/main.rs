@@ -721,6 +721,174 @@ fn pic_pit_start() {
 /// boot progress even when a later smoke stage fails before the final
 /// report (previously the datagram was emitted only inside the NVMe
 /// success path — a failed smoke left the box dark with zero packets).
+/// Reads the invariant TSC (no serialization fence: the deltas we
+/// measure are microseconds long, fence overhead is noise).
+fn rdtsc() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    // SAFETY: rdtsc has no side effects on program state.
+    unsafe {
+        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi);
+    }
+    ((hi as u64) << 32) | lo as u64
+}
+
+/// Calibrates the TSC against the PIT tick source: TSC delta across
+/// CAL_TICKS PIT ticks (50 ms at 1 kHz) -> TSC_CAL holds cycles per
+/// 50 ms; ns-per-cycles = 50e6 / delta.
+fn calibrate_tsc(uart: &mut Serial<RawPorts>) {
+    const CAL_TICKS: usize = 50;
+    let t0 = rdtsc();
+    kernel_sleep_ticks(&mut *uart, CAL_TICKS);
+    let t1 = rdtsc();
+    let d = t1.saturating_sub(t0);
+    TSC_CAL.store(d, core::sync::atomic::Ordering::Relaxed);
+    uart.write_str("tsc: ");
+    write_hex32(&mut *uart, (d / CAL_TICKS as u64) as u32);
+    uart.write_str(" cyc/tick\n");
+}
+
+/// Validates an ACPI table header's checksum (first `len` bytes).
+fn acpi_table_checksum(base: usize, len: u32) -> bool {
+    let mut sum = 0u8;
+    for i in 0..len {
+        // SAFETY: read-only access to identity-mapped ACPI tables in
+        // low RAM / firmware-reserved memory.
+        sum = sum.wrapping_add(unsafe {
+            core::ptr::read_volatile((base + i as usize) as *const u8)
+        });
+    }
+    sum == 0
+}
+
+/// Finds the RSDP: EBDA scan (BDA pointer at 0x40E) then the BIOS
+/// area 0xE0000..0xFFFFF, 16-byte stride, signature + checksum.
+fn rsdp_scan() -> Option<usize> {
+    // SAFETY: the BDA lives at 0x400 in identity-mapped low RAM.
+    let ebda_seg =
+        unsafe { core::ptr::read_volatile(0x40Eusize as *const u16) } as usize;
+    let regions = [(ebda_seg << 4, 1024usize), (0xE_0000, 0x1_0000)];
+    for (base, len) in regions {
+        let mut off = 0usize;
+        while off + 20 <= len {
+            let p = base + off;
+            // SAFETY: identity-mapped firmware tables, read-only.
+            let sig = unsafe { core::ptr::read_volatile(p as *const [u8; 8]) };
+            if sig == *b"RSD PTR " {
+                let bytes = unsafe { core::ptr::read_volatile(p as *const [u8; 20]) };
+                let sum = bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+                if sum == 0 {
+                    return Some(p);
+                }
+            }
+            off += 16;
+        }
+    }
+    None
+}
+
+/// Counts enabled Local APICs: RSDP -> XSDT (ACPI 2.0+) -> MADT ->
+/// Processor Local APIC / x2APIC entries with the enabled flag.
+fn madt_enabled_cpu_count(uart: &mut Serial<RawPorts>) -> usize {
+    let Some(rsdp) = rsdp_scan() else {
+        uart.write_str("acpi: no RSDP\n");
+        return 0;
+    };
+    // SAFETY: identity-mapped RSDP fields, read-only.
+    let rev = unsafe { core::ptr::read_volatile((rsdp + 15) as *const u8) };
+    let mut xsdt_phys = 0u64;
+    let mut rsdt_phys = 0u32;
+    if rev >= 2 {
+        let len = unsafe { core::ptr::read_volatile((rsdp + 20) as *const u32) };
+        xsdt_phys = unsafe { core::ptr::read_volatile((rsdp + 24) as *const u64) };
+        if !acpi_table_checksum(rsdp, len) {
+            uart.write_str("acpi: bad RSDP ext checksum\n");
+            return 0;
+        }
+    } else {
+        rsdt_phys = unsafe { core::ptr::read_volatile((rsdp + 16) as *const u32) };
+    }
+    // MADT address: walk the (X)SDT entry list for the APIC table.
+    let mut madt = 0u64;
+    if xsdt_phys != 0 {
+        // SAFETY: XSDT header, read-only.
+        let h = unsafe { core::ptr::read_volatile(xsdt_phys as *const [u8; 36]) };
+        if &h[0..4] != b"XSDT" {
+            uart.write_str("acpi: xsdt sig bad\n");
+            return 0;
+        }
+        let tlen = u32::from_le_bytes(h[4..8].try_into().unwrap_or([0; 4])) as usize;
+        let n = (tlen - 36) / 8;
+        for i in 0..n.min(64) {
+            // SAFETY: XSDT entries, read-only.
+            let e = unsafe {
+                core::ptr::read_volatile((xsdt_phys as usize + 36 + i * 8) as *const u64)
+            };
+            // SAFETY: table signature, read-only.
+            let s = unsafe { core::ptr::read_volatile(e as *const [u8; 4]) };
+            if &s == b"APIC" {
+                madt = e;
+                break;
+            }
+        }
+    } else if rsdt_phys != 0 {
+        // SAFETY: RSDT header, read-only.
+        let h = unsafe { core::ptr::read_volatile(rsdt_phys as *const [u8; 36]) };
+        let tlen = u32::from_le_bytes(h[4..8].try_into().unwrap_or([0; 4])) as usize;
+        let n = (tlen - 36) / 4;
+        for i in 0..n.min(64) {
+            // SAFETY: RSDT entries, read-only.
+            let e = unsafe {
+                core::ptr::read_volatile((rsdt_phys as usize + 36 + i * 4) as *const u32)
+            };
+            // SAFETY: table signature, read-only.
+            let s = unsafe { core::ptr::read_volatile(e as *const [u8; 4]) };
+            if &s == b"APIC" {
+                madt = u64::from(e);
+                break;
+            }
+        }
+    }
+    if madt == 0 {
+        uart.write_str("acpi: no MADT\n");
+        return 0;
+    }
+    // MADT: 36-byte table header, then IC entries (type, len, ...).
+    let mlen = // SAFETY: MADT header length, read-only.
+        u32::from_le_bytes(unsafe {
+            core::ptr::read_volatile(madt as *const [u8; 4])
+        }) as usize;
+    let mut n = 0usize;
+    let mut off = 44usize;
+    while off + 4 <= mlen {
+        // SAFETY: MADT IC entry, read-only.
+        let t = unsafe { core::ptr::read_volatile((madt as usize + off) as *const u8) };
+        let l = unsafe { core::ptr::read_volatile((madt as usize + off + 1) as *const u8) } as usize;
+        if l < 2 || off + l > mlen {
+            break;
+        }
+        if t == 0 && l >= 8 {
+            // Processor Local APIC: flags u32 at entry+4; enabled = bit0.
+            let flags = unsafe {
+                core::ptr::read_volatile((madt as usize + off + 4) as *const u32)
+            };
+            if flags & 1 != 0 {
+                n += 1;
+            }
+        } else if t == 9 && l >= 12 {
+            // x2APIC: flags u32 at entry+8.
+            let flags = unsafe {
+                core::ptr::read_volatile((madt as usize + off + 8) as *const u32)
+            };
+            if flags & 1 != 0 {
+                n += 1;
+            }
+        }
+        off += l;
+    }
+    n
+}
+
 fn beacon(nic: &mut rtl8168::Nic, uart: &mut Serial<RawPorts>, tag: &str) -> bool {
     let mut any = false;
     for _ in 0..3 {
@@ -855,6 +1023,23 @@ static LAST_BID: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 static PREV_VALID: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
+
+/// TSC cycles measured across the 50-tick calibration window (50 ms
+/// at the PIT's 1 kHz): the cycles-per-ns conversion denominator.
+static TSC_CAL: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+/// Wire-to-trade latency, per frame and max, in nanoseconds (TSC-
+/// measured across demux+decode+decide, converted via TSC_CAL).
+static LAT_LAST: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+static LAT_MAX: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+static LAT_N: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+/// Enabled Local APICs from the ACPI MADT (SMP scaffolding: the AP
+/// boot tranche starts APs by these IDs).
+static CPU_COUNT: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 /// The scratch partition's start LBA, discovered by the GPT scan in
 /// the write smoke and used by the exit-time tick flush.
@@ -2172,6 +2357,32 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], bid as usize);
+        for c in b" lat=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], LAT_LAST.load(Ordering::Relaxed) as usize);
+        for c in b"ns max=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], LAT_MAX.load(Ordering::Relaxed) as usize);
+        for c in b"ns n=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(
+            &mut tag[i..],
+            LAT_N.load(core::sync::atomic::Ordering::Relaxed),
+        );
+        for c in b" cpus=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(
+            &mut tag[i..],
+            CPU_COUNT.load(core::sync::atomic::Ordering::Relaxed),
+        );
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK RX");
         beacon(nic, &mut uart, tag_str);
         // The full-chip state dump: one big beacon, hex dwords.
