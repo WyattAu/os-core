@@ -63,13 +63,16 @@ global_asm! {
         .long -(0xE85250D6 + mb2_header_end - mb2_header) /* checksum */
         /* information request tag: memory map (required), framebuffer
            info (8: the GOP linear framebuffer Limine/OVMF hands off),
-           ACPI 2.0 RSDP (15: replaces the low-memory signature scan) */
+           ACPI 2.0 RSDP (15: replaces the low-memory signature scan;
+           17: EFI system table — Limine provides no ACPI tags at
+           all, so the RSDP comes from the EFI configuration table) */
         .short 1                            /* type */
         .short 0                            /* flags */
-        .long 20                            /* size (raw, unpadded) */
+        .long 24                            /* size (raw, unpadded) */
         .long 6                             /* MBI tag 6: memory map */
         .long 8                             /* MBI tag 8: framebuffer info */
         .long 15                            /* MBI tag 15: ACPI 2.0 RSDP */
+        .long 17                            /* MBI tag 17: EFI sys table */
         .long 0                             /* pad: stride to the next 8 */
         /* entry address tag */
         .short 3                            /* type */
@@ -801,10 +804,21 @@ fn rsdp_scan() -> Option<usize> {
 
 /// Counts enabled Local APICs: RSDP -> XSDT (ACPI 2.0+) -> MADT ->
 /// Processor Local APIC / x2APIC entries with the enabled flag.
-fn madt_enabled_cpu_count(uart: &mut Serial<RawPorts>) -> usize {
-    let Some(rsdp) = rsdp_scan() else {
-        uart.write_str("acpi: no RSDP\n");
-        return 0;
+fn madt_enabled_cpu_count(uart: &mut Serial<RawPorts>, rsdp_hint: usize) -> usize {
+    // RSDP source precedence: a bootloader-provided address (the
+    // multiboot2 ACPI-new tag — the UEFI-robust path; the legacy
+    // EBDA/BIOS-area scan finds nothing under UEFI) then the scan.
+    let rsdp = if rsdp_hint != 0 && unsafe {
+        // SAFETY: read-only signature check at the hinted address.
+        core::ptr::read_volatile(rsdp_hint as *const [u8; 8]) == *b"RSD PTR "
+    } {
+        rsdp_hint
+    } else {
+        let Some(rsdp) = rsdp_scan() else {
+            uart.write_str("acpi: no RSDP\n");
+            return 0;
+        };
+        rsdp
     };
     // SAFETY: identity-mapped RSDP fields, read-only.
     let rev = unsafe { core::ptr::read_volatile((rsdp + 15) as *const u8) };
@@ -2247,10 +2261,31 @@ extern "C" fn kernel_main() -> ! {
     // TSC calibration + CPU topology: the wire-to-trade latency
     // conversion needs cycles-per-50ms BEFORE the rxcheck window
     // runs, and the exit beacon carries the MADT CPU count. ACPI
-    // tables are identity-mapped (both walks are read-only).
+    // tables are identity-mapped (both walks are read-only). RSDP
+    // hint: the mb2 ACPI tag (UEFI-robust); the scan is the fallback.
     calibrate_tsc(&mut uart);
+    let rsdp_hint = if boot_protocol() == 2 {
+        let mbi = unsafe { core::ptr::addr_of!(mbi_ptr).read_volatile() } as usize;
+        // Precedence: MBI ACPI tag (rare), then the EFI system
+        // table's configuration table (the UEFI-robust path —
+        // Limine provides no ACPI tags at all), then the legacy
+        // EBDA/BIOS-area scan (the BIOS-only fallback).
+        let h = match fb::mbi_rsdp(mbi) {
+            0 => fb::efi_rsdp(fb::mbi_efi_syst(mbi)),
+            h => h,
+        };
+        let syst = fb::mbi_efi_syst(mbi);
+        uart.write_str("acpi: syst=");
+        write_hex32(&mut uart, syst as u32);
+        uart.write_str(" rsdp=");
+        write_hex32(&mut uart, h as u32);
+        uart.write_str("\n");
+        h
+    } else {
+        0
+    };
     CPU_COUNT.store(
-        madt_enabled_cpu_count(&mut uart),
+        madt_enabled_cpu_count(&mut uart, rsdp_hint),
         core::sync::atomic::Ordering::Relaxed,
     );
 

@@ -311,3 +311,31 @@ Known gap: cpus=0 — the RSDP EBDA/BIOS-area scan finds nothing
 under UEFI; the multiboot2 RSDP tag (15, already requested in the
 header) is the robust source. Next micro-tranche: parse RSDP from
 the MBI on the mb2 path, fall back to the scan.
+
+## 2026-11-28 — cpus=0 root-caused: Limine-mb2 exposes no firmware tables
+
+The MADT CPU count stays 0 on hardware and OVMF (serial: `acpi:
+syst=00000000 rsdp=00000000`, `acpi: no RSDP`). Findings, all
+measured:
+
+- Limine's multiboot2 implementation provides neither the ACPI tags
+  (14/15, requested in the info request) nor the EFI-system-table
+  tag (17, requested) — the MBI carries only its default set (memory
+  map, framebuffer, ...). Boot services are already terminated, so
+  the EFI configuration table is unreachable on this boot path.
+- The legacy RSDP scan (EBDA + 0xE0000-0xFFFFF, spec-compliant
+  region) finds nothing under UEFI: OVMF and Lenovo firmware park
+  the RSDP in ACPI-reclaim memory above 1 MB.
+- The mb2→EFI-walk code shipped anyway (fb::mbi_efi_syst +
+  fb::efi_rsdp): correct and dormant — it activates under any
+  loader that keeps boot services alive and honors the info
+  request (GRUB with the EFI flag, other mb2 loaders).
+
+Fix path (SMP tranche, where the count actually matters): the
+boot-protocol seam grows an explicit firmware-table request — the
+Limine native protocol ships `limine_acpi_rsdp` and
+`limine_efi_system_table` requests — or an ACPI-reclaim-region
+scan seeded from the EFI memory map. Until then cpus=0 in the
+beacon is an honest "no source on this boot path" marker, not a
+bug. Latency instrumentation is unaffected (calibrate_tsc uses the
+PIT, not ACPI).
