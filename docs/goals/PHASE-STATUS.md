@@ -188,6 +188,17 @@ so.
   silently failed on the full 4-slot scheduler — the chip had been
   depositing frames into the ring the whole time, proven by the
   state-dump beacon: rx1 = 1107-byte frame with First|Last).
+- **M4c closed (2026-11-28, evening): exact field mapping, verified
+  cross-OS.** The persist decode moved to omni-md::frame_to_tick
+  (SBE header validated; body fields in the right order) — the
+  earlier hand decode read the SBE body in omni-tick field order,
+  so persisted records were byte-exact but field-shifted. Final
+  hardware cycle: kernel counters 6 feed / 5 dec / 5 trades, and
+  the persisted records decoded INDEPENDENTLY from CachyOS match
+  the publisher exactly (ts=1700000000000019000, inst=6,
+  bid=4295053600, ask=4295054100, tick1 +100 ns / +100). The board
+  demo is complete: feed in -> decode -> strategy -> trades ->
+  persisted ticks -> cross-OS verification.
 - **M3 closed (2026-11-28): NVMe write path on real media.** The box
   was carved: btrfs shrank 2 GiB online, omniosk-scratch partition
   created in the freed tail (python GPT surgery — parted refused the

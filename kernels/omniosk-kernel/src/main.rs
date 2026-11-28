@@ -917,7 +917,10 @@ fn task_rx(_ctx: &mut TaskCtx) -> TaskFlow {
             let prev_opt = if prev { Some(prev_bid) } else { None };
             // Persistence: every DECODED tick (independent of the
             // strategy's opinion) lands in the omni-tick record buffer.
-            if let Some(tick) = omni_tick::Tick::decode(&buf[50..82]) {
+            // Decode through omni-md::frame_to_tick — the SBE header is
+            // validated and the body fields map in the right order
+            // (instrument@8, flags@12, bid@16, ask@24, ts@32).
+            if let Some(tick) = omni_md::frame_to_tick(&buf[42..82]) {
                 let n = TICK_N.load(Ordering::Relaxed);
                 if n < 128 {
                     // SAFETY: static mut with a sole writer (task_rx in
