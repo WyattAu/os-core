@@ -861,12 +861,11 @@ static PREV_VALID: core::sync::atomic::AtomicBool =
 static SCRATCH_START: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
-/// The persistence buffer: decoded feed ticks in omni-tick's 32-byte
-/// wire record format (ts, instrument, flags, bid, ask), flushed to
-/// the scratch partition at exit. 128 records = 4 KiB = 8 sectors.
-static mut TICK_BUF: [u8; 4096] = [0u8; 4096];
-static TICK_N: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+/// The persistence buffer: a live omni-tick segment (magic, version,
+/// record size, count, 32-byte records, CRC trailer — `push` publishes
+/// count and trailer on every append), flushed to the scratch
+/// partition at exit. Capacity: 4096 - 20 = 127 records.
+static mut SEG_BUF: [u8; 4096] = [0u8; 4096];
 
 /// The NIC handoff to the receive task (same static-mut pattern as
 /// NVME_SESSION: the boot thread owns it until the verdict, then the
@@ -916,30 +915,31 @@ fn task_rx(_ctx: &mut TaskCtx) -> TaskFlow {
             let prev_bid = LAST_BID.load(Ordering::Relaxed);
             let prev_opt = if prev { Some(prev_bid) } else { None };
             // Persistence: every DECODED tick (independent of the
-            // strategy's opinion) lands in the omni-tick record buffer.
+            // strategy's opinion) is pushed into the omni-tick segment.
             // Decode through omni-md::frame_to_tick — the SBE header is
             // validated and the body fields map in the right order
             // (instrument@8, flags@12, bid@16, ask@24, ts@32).
             if let Some(tick) = omni_md::frame_to_tick(&buf[42..82]) {
-                let n = TICK_N.load(Ordering::Relaxed);
-                if n < 128 {
-                    // SAFETY: static mut with a sole writer (task_rx in
-                    // the PIT dispatch — no reentrancy); the index is
-                    // bounded at 128 and the record is 32 bytes.
-                    unsafe {
-                        let slot = core::ptr::addr_of_mut!(TICK_BUF)
-                            .cast::<u8>()
-                            .add(n * omni_tick::TICK_SIZE);
-                        // SAFETY: bounded at 128 records x 32 bytes,
-                        // well inside the 4096-byte buffer.
-                        let dst = core::slice::from_raw_parts_mut(
-                            slot,
-                            omni_tick::TICK_SIZE,
-                        );
-                        tick.encode(dst);
-                    }
-                    TICK_N.store(n + 1, Ordering::Relaxed);
-                }
+                // SAFETY: static mut with a sole writer (task_rx in the
+                // PIT dispatch — no reentrancy).
+                let Some(seg_buf) =
+                    (unsafe { core::ptr::addr_of_mut!(SEG_BUF).as_mut() })
+                else {
+                    return TaskFlow::Continue;
+                };
+                // open validates an existing populated segment (CRC
+                // recomputed from the record region); a fresh/foreign
+                // buffer is initialized in place.
+                let mut seg =
+                    if let Some(s) = omni_tick::SegmentBuf::open(seg_buf) {
+                        s
+                    } else {
+                        let Some(s) = omni_tick::SegmentBuf::init(seg_buf) else {
+                            return TaskFlow::Continue;
+                        };
+                        s
+                    };
+                seg.push(&tick);
             }
             if let Some((side, _tick)) = omni_md::strategy::decide(&buf[42..82], prev_opt) {
                 FEED_DEC.fetch_add(1, Ordering::Relaxed);
@@ -2198,55 +2198,53 @@ extern "C" fn kernel_main() -> ! {
         use omni_block::BlockDevice;
         // SAFETY: sole owner (same pattern as the blockcheck task).
         let mut session = unsafe { (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut() };
-        let n = TICK_N.load(core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: static mut, sole writer (task_rx) — read-only here.
+        let seg = unsafe { core::ptr::addr_of!(SEG_BUF) };
+        let count = u32::from_le_bytes(
+            unsafe { core::ptr::read_volatile(seg.cast::<u8>().add(12).cast::<[u8; 4]>()) },
+        );
         let scratch = SCRATCH_START.load(core::sync::atomic::Ordering::Relaxed);
-        let sectors = if n == 0 { 0 } else { (n * 32).div_ceil(512) };
+        let sectors = 4096 / 512;
         if sectors > 0 && scratch > 0 {
-            // SAFETY: static mut, sole writer (task_rx) — read-only
-            // here via addr_of.
-            let buf = unsafe { core::ptr::addr_of!(TICK_BUF) };
-            let base = scratch + 64;
-            let mut all_ok = true;
-            for i in 0..sectors {
-                let mut sec = [0u8; 512];
-                let off = i * 512;
-                let take = core::cmp::min(512, n * 32 - off);
-                // SAFETY: within the 4096-byte buffer (sectors <= 8).
-                sec[..take].copy_from_slice(unsafe {
-                    core::slice::from_raw_parts(
-                        (buf as *const u8).add(off),
-                        take,
-                    )
-                });
-                if session
-                    .as_mut()
-                    .map_or(true, |s| s.write_lba(base + i as u64, &sec).is_err())
-                {
-                    all_ok = false;
-                    break;
-                }
-            }
-            let mut rb = [0u8; 512];
-            let cmp_len = core::cmp::min(512, n * 32);
-            // SAFETY: read-only view of the record buffer.
+            // SAFETY: read-only view of the sealed segment (header +
+            // records + CRC trailer), bounded by the buffer size.
             let written = unsafe {
                 core::slice::from_raw_parts(
-                    core::ptr::addr_of!(TICK_BUF).cast::<u8>(),
-                    cmp_len,
+                    core::ptr::addr_of!(SEG_BUF).cast::<u8>(),
+                    sectors * 512,
                 )
             };
-            if all_ok {
-                all_ok = session.as_mut().map_or(false, |s| {
-                    s.read_lba(base, &mut rb).is_ok()
-                }) && rb[..cmp_len] == *written;
+            // SAFETY: sole owner post-handoff (NVME_SESSION pattern).
+            let mut session = unsafe {
+                (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
+            };
+            let base = scratch + 64;
+            let mut all_ok = session.is_some();
+            if let Some(s) = session.as_mut() {
+                use omni_block::BlockDevice;
+                for i in 0..sectors {
+                    let mut sec = [0u8; 512];
+                    sec.copy_from_slice(&written[i * 512..(i + 1) * 512]);
+                    if s.write_lba(base + i as u64, &sec).is_err() {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    let mut rb = [0u8; 512];
+                    all_ok = s
+                        .read_lba(base, &mut rb)
+                        .is_ok()
+                        && rb == written[..512];
+                }
             }
             let mut tag = [0u8; 64];
             let mut i = 0usize;
-            for c in b"OMNIOSK PERSIST: " {
+            for c in b"OMNIOSK PERSIST: seg " {
                 tag[i] = *c;
                 i += 1;
             }
-            i += push_dec(&mut tag[i..], n);
+            i += push_dec(&mut tag[i..], usize::try_from(count).unwrap_or(0));
             for c in b" ticks, " {
                 tag[i] = *c;
                 i += 1;
