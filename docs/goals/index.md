@@ -69,7 +69,10 @@ K6 language DSL --> language compiler --------------+
 - No tape-outs: silicon-dependent items are specified, proved as Lean specs,
   targeted at FPGA, or licensed.
 - Driverless GPU stacks assume vendor ISA access; plan around documented
-  ISAs or cut.
+  ISAs or cut. GPU **compute** is in scope as a Phase 3 pillar with a
+  from-scratch driver stack ([ADR-0021](../adr/0021-gpu-compute-in-scope-gop-display-rung.md);
+  target order: Intel iGPU -> AMD RDNA, NVIDIA out unless blob-free);
+  display runs on the firmware GOP framebuffer only.
 
 ## Pillar inventory
 
