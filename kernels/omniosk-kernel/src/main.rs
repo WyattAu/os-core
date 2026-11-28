@@ -2267,11 +2267,15 @@ extern "C" fn kernel_main() -> ! {
     let rsdp_hint = if boot_protocol() == 2 {
         let mbi = unsafe { core::ptr::addr_of!(mbi_ptr).read_volatile() } as usize;
         // Precedence: MBI ACPI tag (rare), then the EFI system
-        // table's configuration table (the UEFI-robust path —
-        // Limine provides no ACPI tags at all), then the legacy
-        // EBDA/BIOS-area scan (the BIOS-only fallback).
+        // table's configuration table (loaders that keep boot
+        // services), then the memory map's ACPI-reclaim regions
+        // (the working path under Limine-mb2 + UEFI), then the
+        // legacy EBDA/BIOS-area scan (BIOS-only fallback).
         let h = match fb::mbi_rsdp(mbi) {
-            0 => fb::efi_rsdp(fb::mbi_efi_syst(mbi)),
+            0 => match fb::efi_rsdp(fb::mbi_efi_syst(mbi)) {
+                0 => fb::mbi_rsdp_reclaim(mbi),
+                h => h,
+            },
             h => h,
         };
         let syst = fb::mbi_efi_syst(mbi);
@@ -2280,6 +2284,17 @@ extern "C" fn kernel_main() -> ! {
         uart.write_str(" rsdp=");
         write_hex32(&mut uart, h as u32);
         uart.write_str("\n");
+        // Diagnostic: MBI tag inventory (type,size per tag).
+        for (t, s) in fb::mbi_tag_list(mbi) {
+            if t == 0 {
+                break;
+            }
+            uart.write_str("mbitag: t=");
+            write_hex32(&mut uart, t as u32);
+            uart.write_str(" s=");
+            write_hex32(&mut uart, s as u32);
+            uart.write_str("\n");
+        }
         h
     } else {
         0

@@ -339,3 +339,30 @@ scan seeded from the EFI memory map. Until then cpus=0 in the
 beacon is an honest "no source on this boot path" marker, not a
 bug. Latency instrumentation is unaffected (calibrate_tsc uses the
 PIT, not ACPI).
+
+## 2026-11-28 — A53 cut; Limine-mb2 MBI finding; next seam named
+
+- **A53 port cut** from the roadmap (operator directed): nowhere
+  near the completeness a second architecture would test. ADR-0022
+  amends ADR-0020's Phase 3 clause; Phase 3 is single-architecture:
+  SMP -> GPU compute (ADR-0021) -> isolation -> driver breadth.
+- **Deep root cause for cpus=0, measured**: Limine's multiboot2
+  shim hands the kernel an effectively EMPTY MBI — no memory map
+  (the kernel's own "heap: memmap empty" conservative fallback
+  proves it), no ACPI tags, no EFI tag, no framebuffer tag. The
+  serial tag-inventory diagnostic (fb::mbi_tag_list, kept in the
+  kernel) prints the actual tag set on every boot.
+- **Consequence, stated honestly**: the GOP framebuffer mirror
+  (fb.rs) is shipped but INACTIVE on Limine-mb2 boots — there is no
+  framebuffer tag to parse. Screen evidence on hardware still needs
+  the native protocol seam. The reclaim-region RSDP scan and EFI
+  walk (fb.rs) are correct and dormant for the same reason.
+- **Next seam (the SMP tranche's front door)**: boot_kind 4 — the
+  Limine native protocol. Its request set is exactly the missing
+  data: `limine_memory_map`, `limine_acpi_rsdp`, `limine_framebuffer`
+  (GOP panel evidence unlocks), `limine_smp` (CPU enumeration + AP
+  startup — the SMP program's real entry). The kernel's boot-kind
+  dispatch and the "foreign page tables" teardown path already
+  anticipate a fourth handoff; the trampoline needs a long-mode
+  entry variant (Limine native enters at the ELF entry in long mode,
+  not the mb2 32-bit handoff).

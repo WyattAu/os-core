@@ -265,6 +265,86 @@ pub fn efi_rsdp(syst: usize) -> usize {
     fallback
 }
 
+/// Scans the multiboot2 memory map (tag 6) for ACPI-reclaimable
+/// regions (type 3) below 4 GiB and returns the RSDP physical
+/// address found in them, 0 when absent. UEFI firmware (OVMF,
+/// Lenovo) parks the RSDP in ACPI-reclaim memory — the legacy
+/// low-memory scan misses it and Limine-mb2 provides no ACPI/EFI
+/// tags, so this is the working source on the mb2 boot path.
+pub fn mbi_rsdp_reclaim(mbi: usize) -> usize {
+    if mbi == 0 {
+        return 0;
+    }
+    let mut size_bytes = [0u8; 4];
+    // SAFETY: MBI total size (u32 at offset 0), read-only.
+    unsafe { core::ptr::copy_nonoverlapping(mbi as *const u8, size_bytes.as_mut_ptr(), 4) };
+    let total = u32::from_le_bytes(size_bytes) as usize;
+    let mut off = 8usize;
+    while off + 8 <= total {
+        let mut tb = [0u8; 4];
+        let mut sb = [0u8; 4];
+        // SAFETY: MBI tag header, read-only.
+        unsafe {
+            core::ptr::copy_nonoverlapping((mbi + off) as *const u8, tb.as_mut_ptr(), 4);
+            core::ptr::copy_nonoverlapping((mbi + off + 4) as *const u8, sb.as_mut_ptr(), 4);
+        }
+        let t = u32::from_le_bytes(tb);
+        let size = u32::from_le_bytes(sb) as usize;
+        if t == 0 {
+            break; // end tag
+        }
+        if t == 6 && size >= 24 {
+            // Tag 6: entry_size u32 at +8, entries from +16. Entry:
+            // base u64, length u64, type u32, reserved u32.
+            let mut es = [0u8; 4];
+            // SAFETY: memory-map entry size field, read-only.
+            unsafe { core::ptr::copy_nonoverlapping((mbi + off + 8) as *const u8, es.as_mut_ptr(), 4) };
+            let entry_size = u32::from_le_bytes(es).max(24) as usize;
+            let mut e = mbi + off + 16;
+            let end = mbi + off + size;
+            while e + entry_size <= end {
+                let mut bb = [0u8; 8];
+                let mut lb = [0u8; 8];
+                let mut tyb = [0u8; 4];
+                // SAFETY: memory-map entry fields, read-only.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(e as *const u8, bb.as_mut_ptr(), 8);
+                    core::ptr::copy_nonoverlapping((e + 8) as *const u8, lb.as_mut_ptr(), 8);
+                    core::ptr::copy_nonoverlapping((e + 16) as *const u8, tyb.as_mut_ptr(), 4);
+                }
+                let base = u64::from_le_bytes(bb);
+                let len = u64::from_le_bytes(lb);
+                let rtype = u32::from_le_bytes(tyb);
+                if rtype == 3 && base > 0 && base < 0x1_0000_0000 && len >= 20 {
+                    // Bounded: 16 MiB cap per region keeps boot time
+                    // flat even against a pathological map.
+                    let scan_len = len.min(16 << 20) as usize;
+                    let mut o = 0usize;
+                    while o + 20 <= scan_len {
+                        let p = (base as usize).saturating_add(o);
+                        // SAFETY: identity-mapped ACPI-reclaim
+                        // memory, read-only; 8-byte stride per spec.
+                        let sig = unsafe { core::ptr::read_volatile(p as *const [u8; 8]) };
+                        if sig == *b"RSD PTR " {
+                            let bytes =
+                                unsafe { core::ptr::read_volatile(p as *const [u8; 20]) };
+                            let sum = bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+                            if sum == 0 {
+                                return p;
+                            }
+                        }
+                        o += 8;
+                    }
+                }
+                e += entry_size;
+            }
+        }
+        // Tags are padded to 8-byte multiples.
+        off += (size + 7) & !7;
+    }
+    0
+}
+
 /// Renders one 3x5 glyph scaled 2x (6x10 px) at pixel (x0, y0).
 // SAFETY: callers bound x0/y0 to the framebuffer surface; each write
 // is one 32-bit pixel inside the reported pitch/height.
