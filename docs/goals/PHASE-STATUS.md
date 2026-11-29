@@ -432,3 +432,34 @@ below the identity start.
 Hardware native cycle is the next session's opening move: switch the
 box's limine.conf entry to `protocol: limine`, deploy the native ELF,
 expect `LIMINE4 OK cpus=4` (MP response) and the GOP panel live.
+
+## 2026-11-29 — first hardware native cycle: FULL SMOKE ran; reset path hangs
+
+Switched the box's `/boot/limine.conf` OMNIOSK entry to
+`protocol: limine` and deployed the native ELF
+(target-native/…/omniosk-kernel, Limine native protocol, boot_kind 4).
+Result, measured:
+
+- **The native kernel ran the FULL hardware smoke unattended**: the
+  beacon channel carried the whole sequence (BOOT enter → nvme
+  session ok → WRITE PASS ×3 → … → PERSIST ×3). The exit block —
+  persist flush, read-back, PERSIST beacon — executed on hardware.
+- **The reset path did not fire**: the board hung after the smoke
+  instead of returning to CachyOS (no CachyOS boot for 10+ minutes;
+  manual power-cycle required). Evidence points at the exit tail:
+  the mb2 path's machine_exit (verdict print → UART drain → 8042
+  pulse → null-IDT int3 triple fault) is shared code, so the suspect
+  is the delivery context on the native tables — the fault-stub
+  hlt path (fault_tick spins forever, no reset) combined with any
+  late fault would sit exactly like this. Next session: add the
+  exit-path breadcrumbs to the native cycle and diff against the
+  mb2 exit sequence.
+- The board was recovered by a manual power-cycle; `/boot/limine.conf`
+  restored from `/boot/limine.conf.mb2.bak` (protocol: multiboot2)
+  so the proven keyboard-free loop is untouched. The native ELF
+  redeploy is a two-command operation (copy + conf switch).
+- PENDING VERIFICATION on the next native boot: `cpus=4` (the MP
+  response on the 4-core i5-7400) and the GOP panel state.
+
+Context for the next session is in ADR-0023 + this entry. The
+native gate (`qemu-limine-native.sh`) is green and in `make ci`.
