@@ -1992,11 +1992,13 @@ extern "C" fn kernel_main() -> ! {
         // DMA slide first: everything below can hand buffers to
         // hardware.
         limine::capture_slide();
+        cmos::write_diag(&mut ports, 0xC0);
         // Interrupt gates deliver with CS = Limine's 64-bit code
         // selector (0x28); the identity build keeps its own 0x08.
         unsafe {
             core::ptr::addr_of_mut!(IDT_CS).write_volatile(0x28);
         }
+        cmos::write_diag(&mut ports, 0xC1);
         if let Some((addr, w, h, pitch, bpp, model)) = limine::framebuffer() {
             // The response address is HHDM-VIRTUAL (rev 0) — unmapped
             // on the handed-over tables (measured: the first print
@@ -2006,6 +2008,7 @@ extern "C" fn kernel_main() -> ! {
             let phys = limine::va_to_phys(addr);
             fb::init_limine(phys, w, h, pitch, bpp, model);
         }
+        cmos::write_diag(&mut ports, 0xC2);
         let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
         CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
         uart.write_str("LIMINE4 OK cpus=");
@@ -2037,6 +2040,7 @@ extern "C" fn kernel_main() -> ! {
     };
     uart.write_str("HEAP PASS\n");
     cmos::write_stage(&mut ports, cmos::STAGE_HEAP_OK);
+    cmos::write_diag(&mut ports, 0xC3);
     if boot_protocol() == 4 {
         // Above-4-GiB device MMIO (the NVMe BAR) needs an identity
         // mapping Limine does not provide (base revision 0 maps RAM
@@ -2071,6 +2075,7 @@ extern "C" fn kernel_main() -> ! {
     // at NIC_OK. The QEMU gates never caught it: their boot paths have
     // no RTL8168, so the probe fails and the beacon never runs.
     timer_start();
+    cmos::write_diag(&mut ports, 0xC4);
 
     // The keystone moment: the Lean-proved descriptor ring, bare metal.
     let ring: SpscRing<8> = SpscRing::new();
@@ -2255,6 +2260,7 @@ extern "C" fn kernel_main() -> ! {
                         nic.rx_start(rx_ring.1, rx_ring.0, &rx_phys);
                     }
                     cmos::write_stage(&mut ports, cmos::STAGE_NIC_OK);
+                    cmos::write_diag(&mut ports, 0xC5);
                     udp_ok |= beacon(
                         &mut nic,
                         &mut uart,
