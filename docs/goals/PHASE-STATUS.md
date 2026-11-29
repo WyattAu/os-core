@@ -548,3 +548,25 @@ haven't excluded: the mapper's HHDM probes were on RAM pages).
 
 MB2 LOOP: restored and live (restore-mb2.sh — conf from backup + the
 mb2 ELF redeployed).
+
+## 2026-11-29 (C7 breadcrumb) — the native hang is the above-4-GiB heap pick
+
+Diag byte after the third native boot: **0xC7** — inside
+`best_ram_above`'s limine branch, right after the 20-entry memory-map
+walk completed (the HHDM entries reads worked ✓). The hang is after
+the walk: the picked heap base is the BIGGEST usable region — on the
+16 GB board that is the region ABOVE 4 GiB — and base revision 0's
+identity map covers only 0x1000-4 GiB. The first heap-page touch
+faults/locks outside the fault stub's reach (no vec print, no CR2
+slots — the fault delivery itself dies, hence the silent hang).
+
+THE FIX (next session, ~5 lines): in best_ram_above's limine branch,
+PREFER usable regions below 4 GiB (the identity map guarantees them;
+the NIC's 32-bit DMA filter already requires it), falling back to
+above-4-GiB only if no low region exists. Everything downstream
+(heap pass → NIC → NVMe → beacons → persist) then flows on the
+proven identity paths. One cycle verifies.
+
+Also open (next session): why the iTCO didn't fire on this hang —
+one wdctl + a TCO1_CNT read on a clean boot answers it (NOREBOOT/SMI
+vs shutdown-release).
