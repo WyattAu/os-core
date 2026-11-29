@@ -10,9 +10,15 @@ repository.workspace = true
 
 [dependencies]
 crc32fast = { workspace = true }
+# Estate canonical search leaf (L0): the branchless partition point over
+# the segment's accessor (roadmap A2 absorption of the hand-rolled loop).
+algo-search = "=0.2.0"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+[package.metadata.layers]
+tier = "L1"

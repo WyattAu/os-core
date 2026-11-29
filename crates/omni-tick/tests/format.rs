@@ -320,3 +320,37 @@ proptest! {
         }
     }
 }
+
+// ---- A2 absorption: the range search delegates to algo_search (L0 leaf).
+// The branchless accessor search is pinned here against a linear scan over
+// replay: same public surface, independent algorithm.
+
+proptest! {
+    #[test]
+    fn range_matches_linear_scan(
+        base in 0u64..1_000_000,
+        step in 1u64..100u64,
+        n in 1usize..48usize,
+        a_off in 0u64..2000u64,
+        b_off in 0u64..2000u64,
+    ) {
+        let mut backing = [0u8; HEADER_SIZE + 48 * TICK_SIZE + CRC_SIZE];
+        let mut seg = must_some(SegmentBuf::init(&mut backing), "init");
+        for i in 0..n as u64 {
+            let mut t = tick(i);
+            t.ts_ns = base + i * step;
+            prop_assert!(seg.push_monotonic(&t).is_ok(), "push {i}");
+        }
+        // half-open [start, end): both endpoints land anywhere in the
+        // segment's span, including empty and inverted ranges.
+        let start = base + a_off.min(b_off);
+        let end = base + a_off.max(b_off);
+        let expected: Vec<u64> = seg
+            .replay()
+            .map(|t| t.ts_ns)
+            .filter(|&ts| ts >= start && ts < end)
+            .collect();
+        let got: Vec<u64> = seg.range(start, end).map(|t| t.ts_ns).collect();
+        prop_assert_eq!(got, expected, "[{}, {}) over {} ticks", start, end, n);
+    }
+}

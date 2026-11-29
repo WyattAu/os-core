@@ -12,6 +12,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-search"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da65464bbe432d38d67b6d214bde47d0fba3a833f9fc033a14934b7031863d4"
+
+[[package]]
 name = "anes"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -784,6 +790,7 @@ dependencies = [
 name = "omni-tick"
 version = "0.2.1"
 dependencies = [
+ "algo-search",
  "crc32fast",
  "proptest",
 ]

@@ -309,18 +309,21 @@ impl<'a> SegmentBuf<'a> {
 
     /// First record index whose timestamp is >= `ts` (partition
     /// point over the monotonic record order).
+    ///
+    /// Delegates to `algo_search::partition_point`, the estate's
+    /// canonical branchless search leaf (A2 absorption): same predicate
+    /// polarity as this type's former hand-rolled loop (`ts < ts_query`
+    /// is the `true` prefix), zero allocation, no panic paths.
     fn partition_point_ts(&self, ts: u64) -> u32 {
         let count = self.count();
-        let mut lo = 0u32;
-        let mut hi = count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match self.ts_at(mid) {
-                Some(t) if t < ts => lo = mid + 1,
-                _ => hi = mid,
-            }
-        }
-        lo
+        // usize::try_from(u32) is infallible on 32-bit-and-up targets;
+        // the unwrap_or keeps the no-panic posture without assuming it.
+        let len = usize::try_from(count).unwrap_or(usize::MAX);
+        let idx = algo_search::partition_point(
+            len,
+            |i| matches!(self.ts_at(u32::try_from(i).unwrap_or(count)), Some(t) if t < ts),
+        );
+        u32::try_from(idx).unwrap_or(count)
     }
 
     /// Replay: every record in order.
