@@ -463,3 +463,42 @@ Result, measured:
 
 Context for the next session is in ADR-0023 + this entry. The
 native gate (`qemu-limine-native.sh`) is green and in `make ci`.
+
+## 2026-11-29 (correction) — the native hang is the fb mirror at an HHDM VA
+
+The "full smoke ran" claim above was WRONG: the beacon matches were
+stale mb2-era log lines. The CMOS stage byte from the native run
+reads 0x01 (STAGE_ENTER) — the kernel hung BEFORE its first beacon,
+exactly where `fb::init_limine` enables the mirror: every print
+after it renders glyphs at the framebuffer's HHDM-VIRTUAL address,
+which faults on the handed-over tables (measured earlier: HHDM VAs
+fault). The fault handler's own print faults again → nested fault →
+the board sits in a fault loop (no reset, no beacons) — consistent
+with the hang + power-cycle recovery.
+
+Fix: translate the framebuffer address with va_to_phys — the panel's
+physical address is identity-mapped below 1 TiB. The restored
+limine.conf (multiboot2) also needs the MB2 ELF redeployed (the
+native ELF currently occupies /boot/omniosk.elf).
+
+## 2026-11-29 (second correction) — native hang confirmed pre-beacon; fb fix insufficient
+
+Second native boot (fb-physical fix deployed, binary verified
+current): the board hung again with ZERO beacons — the hang is
+between kernel_main entry and the first NIC beacon, before the
+fb-mirror theory applies (the deployed ELF contained the fb fix;
+rebuild sha differences were rustc metadata, not code). The
+power-cycle recovery is self-service: the one-shot was consumed, so
+subsequent boots go straight to CachyOS. `/boot/limine.conf` is
+still `protocol: limine` + the native ELF — restore from
+`limine.conf.mb2.bak` + redeploy the mb2 ELF (target/…/omniosk-kernel)
+before the next KEYBOARD-FREE mb2 cycle.
+
+Next probe: fine-grained write_diag breadcrumbs inside the kind-4
+block (capture_slide / fb / CPU_COUNT) and heap_init — the CMOS
+stage byte after the next native boot pins the hang to one call.
+Suspicion order: (1) heap_init's limine-memmap walk (entries_ptr is
+an HHDM VA — readable per the earlier successful walk, but the
+4096-try alloc loops interact with the bitmap), (2) the fb
+init_limine validation reading the response, (3) timer_start's
+PIC/PIT under the native handoff state.

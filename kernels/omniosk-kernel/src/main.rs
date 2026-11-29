@@ -1998,7 +1998,13 @@ extern "C" fn kernel_main() -> ! {
             core::ptr::addr_of_mut!(IDT_CS).write_volatile(0x28);
         }
         if let Some((addr, w, h, pitch, bpp, model)) = limine::framebuffer() {
-            fb::init_limine(addr, w, h, pitch, bpp, model);
+            // The response address is HHDM-VIRTUAL (rev 0) — unmapped
+            // on the handed-over tables (measured: the first print
+            // after enabling the mirror hung the board at STAGE
+            // _ENTER). The panel's PHYSICAL address is identity-mapp
+            // ed below 1 TiB (ADR-0023): translate before enabling.
+            let phys = limine::va_to_phys(addr);
+            fb::init_limine(phys, w, h, pitch, bpp, model);
         }
         let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
         CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
