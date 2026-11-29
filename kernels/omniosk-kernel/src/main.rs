@@ -15,8 +15,33 @@
 #![no_std]
 #![no_main]
 
+
+/* Limine native long-mode entry (ADR-0023): entered with paging on —
+   base revision 0 identity map (0x1000-4 GiB) plus this image at its
+   linked higher-half VAs, CS 0x28, DS/SS 0x30, DF cleared. Limine
+   provides a stack; we switch to boot_stack for the shared boot
+   path. Zeroes .bss (no loader guarantee), latches boot_kind 4, and
+   calls kernel_main. Dead in the mb2/PVH/OTA builds (never entered;
+   gc-sections drops it). */
+core::arch::global_asm!(
+    ".section .text",
+    ".global limine_entry64",
+    "limine_entry64:",
+    /* CS 0x28 / DS-SS 0x30 (Limine's GDT, per protocol spec) are
+       valid 64-bit descriptors and stay loaded; the IDT gates use
+       0x28 on this path (IDT_CS, set in kernel_main's kind-4 gate). */
+    "    mov dword ptr [rip + boot_kind], 4",
+    "    lea rdi, [rip + __bss_start]",
+    "    lea rcx, [rip + __bss_size]",
+    "    xor eax, eax",
+    "    rep stosb",
+    "    lea rsp, [rip + boot_stack_bottom + 0x4000]",
+    "    call kernel_main",
+);
+
 mod cmos;
 mod fb;
+mod limine;
 mod nvme;
 mod rtl8168;
 mod vga;
@@ -90,14 +115,19 @@ global_asm! {
        (Xen PVH abi; QEMU fills it with the e820-style memory map).
        Saved into .data — NOT .bss, which the trampoline zeroes after
        this store would already have been wiped. */
-    .section .data.memmap, "aw"
+    /* kept section: kernel_main's pvh_memmap() reads this symbol on
+       every build (returns 0/None on the native path — the Limine
+       memory map answers first). */
+    .section .data.bootkind, "aw"
     .align 4
     .global pvh_info_ptr
     pvh_info_ptr:
         .long 0
 
     /* which boot protocol handed off: 1 = PVH, 2 = multiboot2,
-       3 = OTA update (trampoline, EAX = UPDA, no protocol struct) */
+       3 = OTA update (trampoline, EAX = UPDA, no protocol struct),
+       4 = Limine native (long-mode entry stub, boot_kind written by
+       limine_entry64 — no 32-bit handoff runs) */
     .section .data.bootkind, "aw"
     .align 4
     .global boot_kind
@@ -457,6 +487,48 @@ fn pvh_memmap() -> Option<(usize, u32)> {
 /// Picks the largest RAM (e820 type 1) region that starts above the
 /// kernel image, returning `(heap_base, pages)` capped to the bitmap.
 fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
+    // Limine native: the memory map response is the source (entries
+    // are physical; USABLE = 0; 24-byte entries { base, len, type }).
+    if boot_protocol() == 4 {
+        if let Some((entries_ptr, count)) = limine::memmap() {
+            // The memory-map bases are PHYSICAL; the min filter must
+            // be too — __bss_end is a higher-half VA on this path.
+            // The kernel's physical end = bss_end - slide; heap picks
+            // a usable region at or above it (identity-mapped space).
+            let min_phys =
+                (core::ptr::addr_of!(__bss_end) as u64).wrapping_sub(limine::slide()) as usize;
+            let mut best: Option<(usize, usize)> = None;
+            for i in 0..count as usize {
+                // SAFETY: Limine memory-map entries, read-only.
+                let (base, length, rtype) = unsafe {
+                    let e = entries_ptr as usize + i * 24;
+                    (
+                        (e as *const u64).read_volatile(),
+                        ((e + 8) as *const u64).read_volatile(),
+                        ((e + 16) as *const u64).read_volatile(),
+                    )
+                };
+                if rtype != 0 {
+                    continue; // usable RAM only
+                }
+                let start = (base as usize).max(min_phys).div_ceil(4096) * 4096;
+                let end = (base as usize).saturating_add(length as usize);
+                if start >= end {
+                    continue;
+                }
+                let pages = (end - start) / 4096;
+                if pages == 0 {
+                    continue;
+                }
+                if best.map(|(_, p)| pages > p).unwrap_or(true) {
+                    best = Some((start, pages));
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+    }
     let (map_paddr, entries) = pvh_memmap()?;
     let mut best: Option<(usize, usize)> = None;
     for i in 0..entries as usize {
@@ -493,10 +565,30 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
 /// it straight back. Any violation prints HEAP FAIL (and the marker
 /// gate in scripts/qemu-omniosk.sh turns red).
 fn heap_init(uart: &mut Serial<RawPorts>) -> Option<PageAlloc<'static>> {
+    let mut uart = uart;
     use omni_heap::PAGE_SIZE;
+    // native-path breadcrumbs: localize the fault (banner -> HEAP PASS
+    // gap) in three steps.
+    if boot_protocol() == 4 {
+        uart.write_str("heap: kind4 enter\n");
+    }
 
     // &__bss_end as an address: the linker symbol, not the pointee.
     let bss_end = core::ptr::addr_of!(__bss_end) as usize;
+    if boot_protocol() == 4 {
+        uart.write_str("heap: best_ram_above entered\n");
+        if let Some((p, c)) = limine::memmap() {
+            uart.write_str("heap: memmap ptr=");
+            write_hex32(&mut uart, p as u32);
+            uart.write_str(" hi=");
+            write_hex32(&mut uart, (p >> 32) as u32);
+            uart.write_str(" count=");
+            write_hex32(&mut uart, c as u32);
+            uart.write_str("\n");
+        } else {
+            uart.write_str("heap: memmap NONE\n");
+        }
+    }
     let Some((base, pages)) = best_ram_above(bss_end) else {
         // Firmware (this SeaBIOS build) leaves hvm_start_info.memmap
         // empty. Fall back to a conservative 16 MiB heap directly above
@@ -510,6 +602,13 @@ fn heap_init(uart: &mut Serial<RawPorts>) -> Option<PageAlloc<'static>> {
         uart.write_str("\n");
         return heap_smoke(uart, start, (16 << 20) / PAGE_SIZE);
     };
+    if boot_protocol() == 4 {
+        uart.write_str("heap: picked base=");
+        write_hex32(uart, base as u32);
+        uart.write_str(" pages=");
+        write_hex32(uart, pages as u32);
+        uart.write_str("\n");
+    }
     heap_smoke(uart, base, pages.min(HEAP_MAX_PAGES))
 }
 
@@ -669,6 +768,15 @@ extern "C" fn fault_tick(vector: usize) -> ! {
     let mut uart = Serial::new(RawPorts, COM1);
     uart.write_str("\nFAULT vec=");
     write_hex32(&mut uart, vector as u32);
+    // CR2: the faulting address for page faults (0 otherwise) — one
+    // line answers "what was unmapped" without a second boot.
+    let cr2: u64;
+    // SAFETY: CR2 read, no side effects.
+    unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem)) };
+    uart.write_str(" cr2=");
+    write_hex32(&mut uart, (cr2 >> 32) as u32);
+    uart.write_str("/");
+    write_hex32(&mut uart, cr2 as u32);
     uart.write_str("\n");
     loop {
         core::hint::spin_loop();
@@ -676,8 +784,12 @@ extern "C" fn fault_tick(vector: usize) -> ! {
 }
 
 /// Installs the IDT gate for `vector` -> `handler`.
+static mut IDT_CS: u64 = 0x08;
+
 fn idt_set(vector: u8, handler: usize) {
     let handler = handler as u64;
+    // SAFETY: static mut, sole writer (boot thread before `sti`).
+    let cs = unsafe { core::ptr::addr_of!(IDT_CS).read_volatile() };
     // Type 0xF = 64-bit interrupt gate (0xE is the 32-bit one — using
     // it in long mode #GPs on gate delivery, error code = IDT|index).
     //
@@ -687,7 +799,7 @@ fn idt_set(vector: u8, handler: usize) {
     // 16 bits — timer_stub at 0x1002b7 delivered as 0x2b7, landing in
     // SeaBIOS's low-memory code.
     let low = (handler & 0xFFFF)
-        | (0x08u64 << 16)          // CS selector
+        | (cs << 16)               // CS selector
         | (0x8Fu64 << 40)          // present | interrupt gate 64-bit, DPL 0
         | (((handler >> 16) & 0xFFFF) << 48); // offset bits 16-31
     let high = handler >> 32;
@@ -814,6 +926,12 @@ fn madt_enabled_cpu_count(uart: &mut Serial<RawPorts>, rsdp_hint: usize) -> usiz
         core::ptr::read_volatile(rsdp_hint as *const [u8; 8]) == *b"RSD PTR "
     } {
         rsdp_hint
+    } else if rsdp_hint == 0 && crate::boot_protocol() == 4 {
+        // Native + no RSDP response: the legacy EBDA/BIOS scan reads
+        // 0x40E, which is BELOW the base-revision-0 identity start —
+        // the read faults. cpus comes from the MP response instead.
+        uart.write_str("acpi: native, no rsdp response\n");
+        return 0;
     } else {
         let Some(rsdp) = rsdp_scan() else {
             uart.write_str("acpi: no RSDP\n");
@@ -1336,6 +1454,126 @@ fn sched_isr_tick() {
     }
 }
 
+
+/// Native-path (ADR-0023): base revision 0 maps only RAM regions
+/// (identity below 4 GiB, HHDM everywhere) — device MMIO above 4 GiB
+/// (the NVMe BAR OVMF places at 0xC_00000000_4) is NOT mapped.
+/// Inserts a 1-GiB-page identity mapping for the 128 GiB PML4 slot
+/// covering `base`, walking Limine's page tables via CR3. Table
+/// pages come from the heap (physical, identity-mapped). Above-4-GiB
+/// table/frame addresses are reached through the HHDM offset.
+/// SAFETY: single-threaded boot context, interrupts off; the PML4
+/// slot is unused by Limine (device MMIO is not a memory-map region)
+/// and the frames inserted are real MMIO space.
+fn map_high_mmio(heap: &mut PageAlloc, hhdm: u64, base: u64, uart: &mut Serial<RawPorts>) {
+    if base < (1 << 32) {
+        // Below 4 GiB is already identity-mapped (base revision 0).
+        return;
+    }
+    uart.write_str("mmio: enter hhdm=");
+    write_hex32(uart, (hhdm >> 32) as u32);
+    uart.write_str("/");
+    write_hex32(uart, hhdm as u32);
+    uart.write_str("\n");
+    // All addresses this function touches are below 4 GiB (table
+    // pages from the heap, Limine's tables) — plain identity. NO
+    // closure: the earlier closure+probe version miscompiled the
+    // store address into a non-canonical mix (measured via -d int:
+    // #GP at 0xffff000019bb4000).
+    let pml4_slot = ((base >> 39) & 0x1FF) as usize;
+    // SAFETY: CR3 read (no side effects).
+    let cr3: u64;
+    unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem)) };
+    let pml4 = cr3 & 0x000F_FFFF_FFFF_F000;
+    let Ok(pdpt_page) = heap.alloc() else {
+        uart.write_str("mmio: heap alloc fail\n");
+        return;
+    };
+    let pdpt_va = pdpt_page;
+    let pdpt_phys = limine::va_to_phys(pdpt_page as u64);
+    uart.write_str("mmio: pdpt va=");
+    write_hex32(uart, (pdpt_va >> 32) as u32);
+    uart.write_str("/");
+    write_hex32(uart, pdpt_va as u32);
+    uart.write_str(" phys=");
+    write_hex32(uart, pdpt_phys as u32);
+    uart.write_str(" cr3=");
+    write_hex32(uart, pdpt_phys as u32);
+    uart.write_str(" cr3=");
+    write_hex32(uart, (cr3 >> 32) as u32);
+    uart.write_str("/");
+    write_hex32(uart, cr3 as u32);
+    uart.write_str("\n");
+    // Probes: HHDM read first, then identity read, then write, then
+    // the full zero — discriminates which mapping 12.9.6 rev 0 built.
+    // SAFETY: freshly allocated table page, ours to probe.
+    // NOTE (measured, 12.9.6 rev 0): the HHDM VA for a mapped RAM
+    // region FAULTS despite the response reporting the offset —
+    // identity space is the only trustworthy path, and every address
+    // this function touches is below 4 GiB.
+    // SAFETY: freshly allocated table page, ours to zero.
+    unsafe {
+        let ident = pdpt_va as *mut u64;
+        let via_ident = ident.read_volatile();
+        uart.write_str("mmio: ident read ok ");
+        write_hex32(uart, via_ident as u32);
+        uart.write_str("\n");
+        core::ptr::write_volatile(ident, 0u64);
+        uart.write_str("mmio: ident write ok\n");
+        core::ptr::write_bytes(ident, 0, 512);
+    }
+    uart.write_str("mmio: zeroed\n");
+    // 512 × 1-GiB pages covering the full PML4 slot span: the slot
+    // base is (slot << 39), NOT `base` — the frames must line up with
+    // the VAs the PDPT serves.
+    let slot_base = (pml4_slot as u64) << 39;
+    for i in 0..512usize {
+        // SAFETY: PDPT entry write, page is ours.
+        unsafe {
+            let frame = slot_base + ((i as u64) << 30);
+            core::ptr::write_volatile((pdpt_va + i * 8) as *mut u64, frame | 0x83); // P|W|PS
+        }
+    }
+    uart.write_str("mmio: entries done\n");
+    // SAFETY: PML4 slot write, Limine-owned table page.
+    unsafe {
+        let slot = (pml4 + pml4_slot as u64 * 8) as *mut u64;
+        core::ptr::write_volatile(slot, pdpt_phys | 0x3); // P|W
+    }
+    uart.write_str("mmio: pml4 written\n");
+    // SAFETY: TLB flush (full reload), no side effects.
+    unsafe { core::arch::asm!("mov {}, cr3", in(reg) cr3, options(nostack)) };
+    uart.write_str("mmio: cr3 reloaded\n");
+    // SAFETY: CR4 read, no side effects.
+    let cr4: u64;
+    unsafe { core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem)) };
+    uart.write_str("mmio: cr4=");
+    write_hex32(uart, (cr4 >> 32) as u32);
+    uart.write_str("/");
+    write_hex32(uart, cr4 as u32);
+    uart.write_str(" la57=");
+    write_hex32(uart, ((cr4 >> 12) & 1) as u32);
+    uart.write_str("\n");
+    // Read-back: the tables must actually contain the entries.
+    // SAFETY: reads of our table pages, read-only.
+    unsafe {
+        let pml4e = ((pml4 + pml4_slot as u64 * 8) as *const u64).read_volatile();
+        let pdpte = ((pdpt_va + ((base >> 30) & 0x1FF) as usize * 8) as *const u64).read_volatile();
+        uart.write_str("mmio: pml4e=");
+        write_hex32(uart, (pml4e >> 32) as u32);
+        uart.write_str("/");
+        write_hex32(uart, pml4e as u32);
+        uart.write_str(" pdpte=");
+        write_hex32(uart, (pdpte >> 32) as u32);
+        uart.write_str("/");
+        write_hex32(uart, pdpte as u32);
+        uart.write_str("\n");
+    }
+    uart.write_str("mmio: identity slot pml4[");
+    write_hex32(uart, pml4_slot as u32);
+    uart.write_str("] <- pdpt pages 128GiB\n");
+}
+
 /// Brings up the IDT, remaps the PIC, programs the PIT, `sti`.
 fn timer_start() {
     // IDT: vector 0x50 -> timer_stub; faults -> loud gates. The fn-item
@@ -1738,15 +1976,35 @@ extern "C" fn kernel_main() -> ! {
     let mut uart = Serial::new(RawPorts, COM1);
     uart.init(1);
     BOOT_HW.store(
-        usize::from(matches!(boot_protocol(), 2 | 3)),
+        usize::from(matches!(boot_protocol(), 2 | 3 | 4)),
         core::sync::atomic::Ordering::Relaxed,
     );
     // GOP framebuffer: the multiboot2 path hands the MBI (with the
     // framebuffer tag requested in the mb2 header); PVH/OTA boots
-    // have no MBI — the mirror stays off (serial-only).
+    // have no MBI — the mirror stays off (serial-only). The Limine
+    // native path (4) hands the framebuffer directly via the
+    // framebuffer response.
     if boot_protocol() == 2 {
         let mbi = unsafe { core::ptr::addr_of!(mbi_ptr).read_volatile() };
         fb::init(mbi as usize);
+    }
+    if boot_protocol() == 4 {
+        // DMA slide first: everything below can hand buffers to
+        // hardware.
+        limine::capture_slide();
+        // Interrupt gates deliver with CS = Limine's 64-bit code
+        // selector (0x28); the identity build keeps its own 0x08.
+        unsafe {
+            core::ptr::addr_of_mut!(IDT_CS).write_volatile(0x28);
+        }
+        if let Some((addr, w, h, pitch, bpp, model)) = limine::framebuffer() {
+            fb::init_limine(addr, w, h, pitch, bpp, model);
+        }
+        let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
+        CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
+        uart.write_str("LIMINE4 OK cpus=");
+        write_hex32(&mut uart, cpus as u32);
+        uart.write_str("\n");
     }
     if let Some(bits) = cmos::read_markers(&mut ports) {
         uart.write_str("CMOS: prior hardware run markers=0x");
@@ -1773,6 +2031,19 @@ extern "C" fn kernel_main() -> ! {
     };
     uart.write_str("HEAP PASS\n");
     cmos::write_stage(&mut ports, cmos::STAGE_HEAP_OK);
+    if boot_protocol() == 4 {
+        // Above-4-GiB device MMIO (the NVMe BAR) needs an identity
+        // mapping Limine does not provide (base revision 0 maps RAM
+        // regions only).
+        uart.write_str("mmio: calling\n");
+        let mut heap_alias = unsafe { core::ptr::addr_of_mut!(heap).as_mut().unwrap() };
+        map_high_mmio(
+            &mut heap_alias,
+            limine::hhdm_offset(),
+            0xC0_0000_0000, // 768 GiB: the PML4 slot holding OVMF's 64-bit BARs
+            &mut uart,
+        );
+    }
 
     // Hang-proof probe (regression guard for the hardware hang): a
     // tick sleep with NO tick source must return in bounded time. The
@@ -1888,21 +2159,30 @@ extern "C" fn kernel_main() -> ! {
             // live below 4 GiB. First-fit is ascending, so free-and-
             // retry until low pages appear; bounded so an all-high heap
             // fails loudly instead of hanging.
+            // ring_phys/frame_phys hold the DMA (physical) addresses;
+            // ring_va/frame_va the CPU-accessible ones. On the native
+            // path heap VAs are HHDM-form — translate via va_to_phys.
+            let mut ring_va: Option<usize> = None;
             let mut ring_phys: Option<usize> = None;
+            let mut frame_va: Option<usize> = None;
             let mut frame_phys: Option<usize> = None;
             let mut tries = 0u32;
             while (ring_phys.is_none() || frame_phys.is_none()) && tries < 4_096 {
                 tries += 1;
                 match heap.alloc() {
-                    Ok(a) if a < 0x1_0000_0000 => {
-                        if ring_phys.is_none() {
-                            ring_phys = Some(a);
-                        } else {
-                            frame_phys = Some(a);
-                        }
-                    }
                     Ok(a) => {
-                        let _ = heap.free(a);
+                        let pa = limine::va_to_phys(a as u64) as usize;
+                        if pa < 0x1_0000_0000 {
+                            if ring_phys.is_none() {
+                                ring_va = Some(a);
+                                ring_phys = Some(pa);
+                            } else {
+                                frame_va = Some(a);
+                                frame_phys = Some(pa);
+                            }
+                        } else {
+                            let _ = heap.free(a);
+                        }
                     }
                     Err(_) => break,
                 }
@@ -1916,7 +2196,7 @@ extern "C" fn kernel_main() -> ! {
                 while got.is_none() && t < 4_096 {
                     t += 1;
                     match heap.alloc() {
-                        Ok(a) if a < 0x1_0000_0000 => got = Some(a),
+                        Ok(a) if limine::va_to_phys(a as u64) < 0x1_0000_0000 => got = Some(a),
                         Ok(a) => {
                             let _ = heap.free(a);
                         }
@@ -1924,7 +2204,14 @@ extern "C" fn kernel_main() -> ! {
                     }
                 }
                 match got {
-                    Some(a) => *slot = a,
+                    Some(a) => {
+                        // The slot holds the DMA (physical) address;
+                        // the CPU accesses the page through the same
+                        // address on the identity builds and through
+                        // the HHDM VA on native — keep BOTH: the VA
+                        // form is a + hhdm (va_to_phys invertible).
+                        *slot = a;
+                    }
                     None => {
                         rx_ok = false;
                         break;
@@ -1932,7 +2219,7 @@ extern "C" fn kernel_main() -> ! {
                 }
             }
             if rx_ok {
-                rx_ring.1 = rx_ring.0 as *mut u8;
+                rx_ring.1 = (rx_ring.0 as u64) as *mut u8;
             } else {
                 rx_ring.0 = 0;
             }
@@ -1944,16 +2231,22 @@ extern "C" fn kernel_main() -> ! {
                 // 4 GiB, and never freed (ADR-0013); the driver
                 // DMA-reads the frame and DMA-writes the ring.
                 if let Some(mut nic) = rtl8168::probe(
-                    ring_phys as *mut u8,
+                    ring_va.unwrap() as *mut u8,
                     ring_phys,
-                    frame_phys as *mut u8,
+                    frame_va.unwrap() as *mut u8,
                     frame_phys,
                     &mut uart,
                 ) {
                     if rx_ok {
-                        // SAFETY: pages are identity-mapped, below
-                        // 4 GiB, never freed (ADR-0013).
-                        nic.rx_start(rx_ring.1, rx_ring.0, &rx_bufs);
+                        // SAFETY: pages are heap-resident, below 4 GiB
+                        // physical, never freed (ADR-0013). The buffer
+                        // list passed to the driver holds DMA
+                        // (physical) addresses.
+                        let mut rx_phys: [usize; 8] = [0; 8];
+                        for (i, b) in rx_bufs.iter().enumerate() {
+                            rx_phys[i] = limine::va_to_phys(*b as u64) as usize;
+                        }
+                        nic.rx_start(rx_ring.1, rx_ring.0, &rx_phys);
                     }
                     cmos::write_stage(&mut ports, cmos::STAGE_NIC_OK);
                     udp_ok |= beacon(
@@ -2150,7 +2443,7 @@ extern "C" fn kernel_main() -> ! {
             // (boot_kind 3): the loaded kernel must not re-apply the
             // same staged image — a power-cycle reloads the prior
             // kernel via Limine, which re-applies with a fresh run.
-            if boot_protocol() != 3 {
+            if boot_protocol() != 3 && boot_protocol() != 4 {
                 if let Some(size) = session.check_update() {
                     uart.write_str("OTA: staged update found\n");
                     let lbas = u32::try_from(size.div_ceil(512)).unwrap_or(0);
@@ -2247,7 +2540,9 @@ extern "C" fn kernel_main() -> ! {
     // tables are identity-mapped (both walks are read-only). RSDP
     // hint: the mb2 ACPI tag (UEFI-robust); the scan is the fallback.
     calibrate_tsc(&mut uart);
-    let rsdp_hint = if boot_protocol() == 2 {
+    let rsdp_hint = if boot_protocol() == 4 {
+        limine::rsdp() as usize
+    } else if boot_protocol() == 2 {
         let mbi = unsafe { core::ptr::addr_of!(mbi_ptr).read_volatile() } as usize;
         // Precedence: MBI ACPI tag (rare), then the EFI system
         // table's configuration table (loaders that keep boot

@@ -172,7 +172,7 @@ fn io_read_lba(s: &mut NvmeSession, lba: u64) -> bool {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x02; // Read
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-    sqe[24..32].copy_from_slice(&(s.readb as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(s.readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&(lba as u32).to_le_bytes()); // CDW10: SLBA lo
     sqe[44..48].copy_from_slice(&((lba >> 32) as u32).to_le_bytes()); // CDW11: SLBA hi
     sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
@@ -195,7 +195,7 @@ fn io_write_lba(s: &mut NvmeSession, lba: u64) -> bool {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x01; // Write
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-    sqe[24..32].copy_from_slice(&(s.readb as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(s.readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&(lba as u32).to_le_bytes()); // CDW10: SLBA lo
     sqe[44..48].copy_from_slice(&((lba >> 32) as u32).to_le_bytes()); // CDW11: SLBA hi
     sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
@@ -484,8 +484,8 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     // the 4th admin submission, the Identify-Namespace below).
     const ADMIN_QSIZE: u32 = 32;
     mmio32w(bar, 0x24, ((ADMIN_QSIZE - 1) << 16) | (ADMIN_QSIZE - 1)); // AQA
-    mmio64w(bar, 0x28, asq as u64); // ASQ
-    mmio64w(bar, 0x30, acq as u64); // ACQ
+    mmio64w(bar, 0x28, crate::limine::va_to_phys(asq as u64)); // ASQ
+    mmio64w(bar, 0x30, crate::limine::va_to_phys(acq as u64)); // ACQ
     // CC: IOSQES = 6 (64B SQEs), IOCQES = 4 (16B CQEs), EN = 1.
     mmio32w(bar, 0x14, (6 << 16) | (4 << 20) | 1);
     spins = 0;
@@ -503,7 +503,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x06; // opcode
     sqe[2..4].copy_from_slice(&1u16.to_le_bytes()); // CID 1
-    sqe[24..32].copy_from_slice(&(ident as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(ident as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&1u32.to_le_bytes()); // CDW10: CNS = 1
     submit(bar, asq, 0, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
     let dw3 = match wait_cqe(bar, acq, 0, 1, cq0_hd, ADMIN_QSIZE as usize) {
@@ -542,7 +542,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[0] = 0x06; // opcode
     sqe[2..4].copy_from_slice(&4u16.to_le_bytes()); // CID 4
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-    sqe[24..32].copy_from_slice(&(ident as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(ident as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&0u32.to_le_bytes()); // CDW10: CNS = 0
     submit(bar, asq, 1, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
     let dw3 = match wait_cqe(bar, acq, 1, 1, cq0_hd, ADMIN_QSIZE as usize) {
@@ -574,7 +574,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x05; // Create IOCQ
     sqe[2..4].copy_from_slice(&2u16.to_le_bytes()); // CID 2
-    sqe[24..32].copy_from_slice(&(iocq as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(iocq as u64)).to_le_bytes()); // PRP1
     let cdw10 = wire::create_q_cdw10(1, (IO_QSIZE as u16) - 1);
     sqe[40..44].copy_from_slice(&cdw10.to_le_bytes()); // CQID[15:0] | QSIZE0[31:16]
     sqe[44..46].copy_from_slice(&3u16.to_le_bytes()); // flags: PC + IEN
@@ -610,7 +610,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x01; // Create IOSQ
     sqe[2..4].copy_from_slice(&3u16.to_le_bytes()); // CID 3
-    sqe[24..32].copy_from_slice(&(iosq as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(iosq as u64)).to_le_bytes()); // PRP1
     let cdw10 = wire::create_q_cdw10(1, (IO_QSIZE as u16) - 1);
     sqe[40..44].copy_from_slice(&cdw10.to_le_bytes()); // SQID[15:0] | QSIZE0[31:16]
     sqe[44..46].copy_from_slice(&1u16.to_le_bytes()); // SQ_FLAGS: PC
@@ -635,7 +635,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[0] = 0x02; // Read
     sqe[2..4].copy_from_slice(&4u16.to_le_bytes()); // CID 4
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-    sqe[24..32].copy_from_slice(&(readb as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&0u32.to_le_bytes()); // CDW10: SLBA = 0
     sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
     submit(bar, iosq, 0, sq_db_off(1, stride), IO_QSIZE, &sqe);
@@ -666,7 +666,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
         sqe[0] = 0x02; // Read
         sqe[2..4].copy_from_slice(&7u16.to_le_bytes()); // CID 7
         sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-        sqe[24..32].copy_from_slice(&(readb as u64).to_le_bytes()); // PRP1
+        sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
         sqe[40..44].copy_from_slice(&0u32.to_le_bytes()); // CDW10: SLBA = 0
         sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
         submit(bar, iosq, 1, sq_db_off(1, stride), IO_QSIZE, &sqe);
@@ -727,7 +727,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[0] = 0x01; // Write
     sqe[2..4].copy_from_slice(&5u16.to_le_bytes()); // CID 5
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-    sqe[24..32].copy_from_slice(&(readb as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&1u32.to_le_bytes()); // CDW10: SLBA lo = 1
     sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
     submit(bar, iosq, 1, sq_db_off(1, stride), IO_QSIZE, &sqe);
@@ -753,7 +753,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[0] = 0x02; // Read
     sqe[2..4].copy_from_slice(&6u16.to_le_bytes()); // CID 6
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-    sqe[24..32].copy_from_slice(&(readb as u64).to_le_bytes()); // PRP1
+    sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&1u32.to_le_bytes()); // CDW10: SLBA lo = 1
     sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
     submit(bar, iosq, 2, sq_db_off(1, stride), IO_QSIZE, &sqe);

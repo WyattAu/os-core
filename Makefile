@@ -49,6 +49,7 @@ kernel:
 	./scripts/qemu-omniosk.sh
 	./scripts/qemu-ota.sh
 	./scripts/qemu-limine.sh
+	./scripts/qemu-limine-native.sh
 
 repro:
 	./scripts/repro-check.sh

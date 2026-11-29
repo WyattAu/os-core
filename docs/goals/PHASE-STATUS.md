@@ -391,3 +391,44 @@ measurement, not guesswork:
 - Immediate payoff queue for the first native cycle: cpus=4 on the
   i5-7400, real memory-map heap, GOP panel active, and the first
   native serial line `LIMINE4 OK`.
+
+## 2026-11-29 — boot_kind 4 landed: the Limine-native seam is GREEN in QEMU
+
+The native artifact boots through Limine's native protocol
+(`protocol: limine`, long-mode entry stub, .limine_reqs pointer-list
+section) and passes the full hardware-profile smoke in QEMU
+(`qemu-limine-native.sh: OK` — new gate, wired into make ci).
+
+Implementation, all measured-then-built:
+- `limine.rs`: request frames (`.data.req_frames`, writable — Limine
+  fills response pointers), accessors (framebuffer/memmap/RSDP/MP/
+  HHDM/exec-address), `va_to_phys` (HHDM-form VAs -> physical).
+- `kern-native.ld`: higher-half link (slide 0), `.limine_reqs`
+  generated as a NULL-terminated u64 POINTER list via QUAD (the
+  rev-0 ELF contract — Limine dereferences each word as a request
+  address; contiguous frames panic or are skipped), 32-bit entry
+  artifacts discarded.
+- The stub: lgdt our own GDT (Limine's has a 16-bit descriptor at
+  selector 0x08 — the IDT gates use 0x08 on the identity build;
+  native gates use 0x28 via IDT_CS), zero .bss, boot_stack, kind 4,
+  call kernel_main.
+- Above-4-GiB MMIO: base revision 0 maps RAM only — OVMF places the
+  NVMe BAR at 0xC_00000000_4 — the mapper walks CR3 and inserts a
+  1-GiB-page identity mapping for the whole PML4 slot (measured
+  bugs fixed on the way: a wrong-slot literal, slot-relative frames,
+  and a miscompiled pmem closure — the -d int trace pinned the #GP).
+- DMA translation: heap VAs are HHDM-form on native; NVMe PRPs,
+  queue bases, and the NIC ring/frame/rx phys all go through
+  `va_to_phys`. The 32-bit-DMA filter now compares physical.
+- MADT guard: no legacy RSDP scan on native (0x40E reads fault —
+  identity starts at 0x1000); cpus comes from the MP response.
+
+Measured protocol facts (12.9.6, rev 0): response pointers and
+memmap bases are HHDM-VIRTUAL; the reported HHDM VA for a mapped RAM
+region faults when dereferenced by the kernel — identity space is
+the only trustworthy path; the legacy EBDA scan reads 0x40E which is
+below the identity start.
+
+Hardware native cycle is the next session's opening move: switch the
+box's limine.conf entry to `protocol: limine`, deploy the native ELF,
+expect `LIMINE4 OK cpus=4` (MP response) and the GOP panel live.

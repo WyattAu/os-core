@@ -444,3 +444,18 @@ pub fn write_byte(b: u8) {
     CUR_X.store(x + 8, Ordering::Relaxed);
 }
 
+/// Limine-native init: the framebuffer response gives the linear
+/// surface directly (base revision 0 maps it; address may be HHDM
+/// virtual — reads/writes work either way). Same validation contract
+/// as the mb2 path: 32 bpp linear RGB before the mirror enables.
+pub fn init_limine(addr: u64, w: u64, h: u64, pitch: u64, bpp: u16, model: u8) {
+    let (addr, w, h, pitch) = (addr as usize, w as usize, h as usize, pitch as usize);
+    if addr == 0 || pitch < w * 4 || bpp != 32 || model != 1 || h == 0 || w == 0 {
+        return;
+    }
+    FB_ADDR.store(addr, core::sync::atomic::Ordering::Relaxed);
+    FB_PITCH.store(pitch, core::sync::atomic::Ordering::Relaxed);
+    FB_W.store(w, core::sync::atomic::Ordering::Relaxed);
+    FB_H.store(h, core::sync::atomic::Ordering::Relaxed);
+    FB_OK.store(1, core::sync::atomic::Ordering::Relaxed);
+}

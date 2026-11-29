@@ -34,5 +34,7 @@ SECTIONS
     /DISCARD/ : {
         *(.eh_frame)
         *(.comment)
+        *(.limine_reqs)   /* native-build only (ADR-0023) */
+        *(.data.req_frames)
     }
 }
