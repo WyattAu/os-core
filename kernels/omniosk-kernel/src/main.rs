@@ -491,28 +491,72 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
     // are physical; USABLE = 0; 24-byte entries { base, len, type }).
     if boot_protocol() == 4 {
         if let Some((entries_ptr, count)) = limine::memmap() {
+            // The response's entries pointer is HHDM-VIRTUAL (rev 0
+            // reported_addr form) — walk the entries through the
+            // PHYSICAL address instead (identity-mapped below 4 GiB;
+            // measured: HHDM VAs are untrustworthy on the handed-over
+            // tables).
+            let entries_ptr = limine::va_to_phys(entries_ptr) as usize;
             // The memory-map bases are PHYSICAL; the min filter must
             // be too — __bss_end is a higher-half VA on this path.
             // The kernel's physical end = bss_end - slide; heap picks
             // a usable region at or above it (identity-mapped space).
             let min_phys =
                 (core::ptr::addr_of!(__bss_end) as u64).wrapping_sub(limine::slide()) as usize;
+            // The heap VAs are physical and the kernel must dereference
+            // them directly — base revision 0's identity map covers
+            // 0x1000-4 GiB ONLY, so regions above 4 GiB are unusable
+            // for the heap (the C7 breadcrumb hang: the picked region
+            // was the 16 GB board's above-4-GiB chunk). Filter to
+            // regions ENTIRELY below 4 GiB.
             let mut best: Option<(usize, usize)> = None;
+            let mut dbg_ports = RawPorts;
+            cmos::write_diag(&mut dbg_ports, 0xC9);
+            let mut dbg_uart = Serial::new(RawPorts, COM1);
+            dbg_uart.write_str("heap: walk begin entries_hi=");
+            write_hex32(&mut dbg_uart, (entries_ptr >> 32) as u32);
+            dbg_uart.write_str("\n");
+            // entries = a POINTER ARRAY: each u64 points to one
+            // 24-byte { base, len, type } entry struct elsewhere in
+            // bootloader-reclaimable RAM (NOT a contiguous array —
+            // measured: the "fields" at 24B strides were HHDM VAs).
             for i in 0..count as usize {
-                // SAFETY: Limine memory-map entries, read-only.
+                // SAFETY: pointer-array element, read-only.
+                let entry_va = unsafe { ((entries_ptr + i * 8) as *const u64).read_volatile() };
+                // The entry VA is HHDM-form (rev 0 reported_addr);
+                // translate to physical (identity-mapped below 4 GiB).
+                let e = limine::va_to_phys(entry_va) as usize;
+                // SAFETY: Limine memory-map entry struct, read-only.
                 let (base, length, rtype) = unsafe {
-                    let e = entries_ptr as usize + i * 24;
                     (
                         (e as *const u64).read_volatile(),
                         ((e + 8) as *const u64).read_volatile(),
                         ((e + 16) as *const u64).read_volatile(),
                     )
                 };
+                if i < 4 {
+                    // Diagnostic: the first four entries' content.
+                    let mut dbg_uart = Serial::new(RawPorts, COM1);
+                    dbg_uart.write_str("mmio-walk e");
+                    write_hex32(&mut dbg_uart, i as u32);
+                    dbg_uart.write_str(" b=");
+                    write_hex32(&mut dbg_uart, (base >> 32) as u32);
+                    dbg_uart.write_str("/");
+                    write_hex32(&mut dbg_uart, base as u32);
+                    dbg_uart.write_str(" l=");
+                    write_hex32(&mut dbg_uart, length as u32);
+                    dbg_uart.write_str(" t=");
+                    write_hex32(&mut dbg_uart, rtype as u32);
+                    dbg_uart.write_str("\n");
+                }
                 if rtype != 0 {
                     continue; // usable RAM only
                 }
-                let start = (base as usize).max(min_phys).div_ceil(4096) * 4096;
                 let end = (base as usize).saturating_add(length as usize);
+                if end > 0x1_0000_0000 {
+                    continue; // crosses or sits above the identity ceiling
+                }
+                let start = (base as usize).max(min_phys).div_ceil(4096) * 4096;
                 if start >= end {
                     continue;
                 }
@@ -524,6 +568,8 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
                     best = Some((start, pages));
                 }
             }
+            let mut dbg_ports = RawPorts;
+            cmos::write_diag(&mut dbg_ports, 0xC7);
             if best.is_some() {
                 return best;
             }
@@ -765,6 +811,7 @@ extern "C" fn timer_tick() {
 /// it as a hard failure — loud, by design.
 #[no_mangle]
 extern "C" fn fault_tick(vector: usize) -> ! {
+    let mut ports = RawPorts;
     let mut uart = Serial::new(RawPorts, COM1);
     uart.write_str("\nFAULT vec=");
     write_hex32(&mut uart, vector as u32);
@@ -778,6 +825,21 @@ extern "C" fn fault_tick(vector: usize) -> ! {
     uart.write_str("/");
     write_hex32(&mut uart, cr2 as u32);
     uart.write_str("\n");
+    // CMOS breadcrumb (survives the hang, read from the running OS):
+    // the echo slots carry CR2 bytes 1/0 and the vector; the claim
+    // bits survive in the low 16 bits. Byte order matches the exit
+    // diagnostics: byte1 = CR2 bits 8-15, byte2 = CR2 bits 0-7.
+    let bits = cmos::read_markers(&mut ports).map_or(0u32, |mk| mk & 0xFFFF);
+    cmos::write_markers(
+        &mut ports,
+        cmos::pack_markers(
+            bits,
+            ((cr2 >> 8) & 0xFF) as u8,
+            (cr2 & 0xFF) as u8,
+            vector as u8,
+        ),
+    );
+    cmos::write_diag(&mut ports, vector as u8);
     loop {
         core::hint::spin_loop();
     }
@@ -2015,6 +2077,7 @@ extern "C" fn kernel_main() -> ! {
         }
         cmos::write_diag(&mut ports, 0xC2);
         let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
+        cmos::write_diag(&mut ports, 0xC6);
         CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
         uart.write_str("LIMINE4 OK cpus=");
         write_hex32(&mut uart, cpus as u32);
@@ -2032,6 +2095,9 @@ extern "C" fn kernel_main() -> ! {
         3 => "OMNIOSK UP (update-loaded -> long mode)\n",
         _ => "OMNIOSK UP (PVH -> long mode)\n",
     });
+    if boot_protocol() == 4 {
+        cmos::write_diag(&mut ports, 0xC8);
+    }
     cmos::write_stage(&mut ports, cmos::STAGE_ENTER);
 
     // ---- heap: carve the microcore heap from the PVH memory map ----
