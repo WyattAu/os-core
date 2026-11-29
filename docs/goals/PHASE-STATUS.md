@@ -502,3 +502,28 @@ an HHDM VA — readable per the earlier successful walk, but the
 4096-try alloc loops interact with the bitmap), (2) the fb
 init_limine validation reading the response, (3) timer_start's
 PIC/PIT under the native handoff state.
+
+## 2026-11-29 (probe result) — hang survives the fb guard; next instrument
+
+With the fb mirror disabled above-4-GiB (the C2 breadcrumb led to the
+fb-guard fix), the third native boot STILL hung pre-beacon: the C2
+span fault is NOT the mirror. The remaining code in the C2→C3 span:
+`limine::mp()` (reads the MP response struct at its HHDM VA) and the
+LIMINE4 print. Working theory: the MP response pointer is an HHDM VA
+into a region the handed-over tables do NOT map (unlike the fb/memmap
+responses, which read fine before C2).
+
+NEXT INSTRUMENT (first action, next session): write breadcrumbs
+INSIDE fault_tick — the vector + CR2 bytes into the CMOS markers
+slots (0x3B-0x3D) before any UART/print. Nested faults then still
+land the faulting address in CMOS, which pins the unmapped VA
+precisely (expect an HHDM-form address → confirms the response-VA
+theory; then mp() gets its response read through va_to_phys like the
+fb/memmap paths).
+
+BOARD RECOVERY: one power-cycle (the one-shot is consumed; the board
+boots CachyOS directly). Then restore the proven mb2 pair BEFORE any
+mb2 cycle: sudo cp /boot/limine.conf.mb2.bak /boot/limine.conf AND
+redeploy the mb2 ELF (kernels/omniosk-kernel/target/…/omniosk-kernel →
+/boot/omniosk.elf — the native ELF currently occupies it and the mb2
+protocol cannot load it).

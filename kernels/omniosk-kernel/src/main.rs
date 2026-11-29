@@ -2006,7 +2006,12 @@ extern "C" fn kernel_main() -> ! {
             // _ENTER). The panel's PHYSICAL address is identity-mapp
             // ed below 1 TiB (ADR-0023): translate before enabling.
             let phys = limine::va_to_phys(addr);
-            fb::init_limine(phys, w, h, pitch, bpp, model);
+            // The identity map covers 0x1000-4 GiB only. A firmware
+            // GOP framebuffer placed above 4 GiB stays unmapped — the
+            // mirror stays off (serial-only) rather than faulting.
+            if phys < 0x1_0000_0000 {
+                fb::init_limine(phys, w, h, pitch, bpp, model);
+            }
         }
         cmos::write_diag(&mut ports, 0xC2);
         let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
