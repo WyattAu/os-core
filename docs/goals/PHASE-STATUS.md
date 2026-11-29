@@ -527,3 +527,24 @@ mb2 cycle: sudo cp /boot/limine.conf.mb2.bak /boot/limine.conf AND
 redeploy the mb2 ELF (kernels/omniosk-kernel/target/…/omniosk-kernel →
 /boot/omniosk.elf — the native ELF currently occupies it and the mb2
 protocol cannot load it).
+
+## 2026-11-29 (breadcrumb result) — silent lockup in the C2→C3 span
+
+The instrumented native boot: C0 ✓ C1 ✓ C2 ✓ written; C3 (heap pass)
+never reached; **the fault stub never ran** (markers/CR2 slots
+unchanged, diag ≠ vector). So the native hang is a SILENT lockup in
+the ~15-line C2→C3 span: `limine::mp()` (struct read at the MP
+response HHDM VA), `CPU_COUNT.store`, or the LIMINE4 print with the
+fb mirror at the translated physical address. Not a fault — no
+delivery, no stub, no reset (the board sat hung until the
+power-cycle).
+
+Next probe (one line each, one cycle): move the C3 breadcrumb to
+just after `limine::mp()` — if the byte lands, mp() is innocent and
+the print is guilty (fb glyph math on hardware GOP geometry);
+if it doesn't, mp()'s response read hangs — the response pointer is
+an HHDM VA into an unmapped region (the one measured class we
+haven't excluded: the mapper's HHDM probes were on RAM pages).
+
+MB2 LOOP: restored and live (restore-mb2.sh — conf from backup + the
+mb2 ELF redeployed).
