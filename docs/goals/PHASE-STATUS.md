@@ -570,3 +570,31 @@ proven identity paths. One cycle verifies.
 Also open (next session): why the iTCO didn't fire on this hang —
 one wdctl + a TCO1_CNT read on a clean boot answers it (NOREBOOT/SMI
 vs shutdown-release).
+
+## 2026-11-29 — HARDWARE NATIVE CYCLE COMPLETE: full smoke, cpus=4, autonomous return
+
+The pointer-array fix closed the loop. The native (boot_kind 4)
+kernel ran the COMPLETE hardware smoke on the M710q, unattended,
+through the Limine-native protocol:
+
+- `OMNIOSK RX: 8 feed, 7 dec, 7 trades bid=4295050100 lat=213ns
+  max=1285ns n=8 cpus=4` — **the MP response works on hardware:
+  cpus=4 (the i5-7400's 4 cores) detected via limine_smp topology**;
+  the tick-to-trade path end to end on the native boot.
+- `OMNIOSK PERSIST: seg 8 ticks, 8 sectors PASS` — the persist flush
+  + read-back on native.
+- CMOS exit diagnostics: markers 0x7080eff (all claims incl.
+  M_WRITE), rx 8/tx-status 0b111 (all three exit beacons left the
+  chip), diag 0xB8 (flush+readback pass).
+- **The board returned to CachyOS autonomously** — the native reset
+  path (8042 + triple fault) works on the native boot; the earlier
+  "reset hang" was the same pre-beacon lockup, now fixed.
+
+The box now boots the NATIVE artifact by default (protocol: limine +
+the native ELF); the mb2 pair remains at limine.conf.mb2.bak +
+restore-mb2.sh for rollback. The watchdog self-heal (iTCO, 600s,
+nowayout, systemd-fed) is armed for every cycle.
+
+Native is now the default boot path on hardware. Next: SMP proper
+(limine_smp AP startup — the MP response already carries per-CPU
+goto_address), then the GPU compute tranche (ADR-0021).
