@@ -702,3 +702,28 @@ panel has no serial; the fb mirror prints the BSP's console but the
 AP-side writes race the BSP's glyph renderer — a per-AP fb line
 (lock-protected) is the remote-visibility fix for the AP-side
 faults, next session, BEFORE re-attempting the AP interrupts.
+
+## 2026-11-30 (iTCO investigation) — the WDT no-fire: measured facts + the kernel-owned plan
+
+Measured on the box (CachyOS):
+- TCOBASE = 0x0400 (IO ports); the iTCO driver reports nowayout=1
+  (compiled-in: the parameters file doesn't exist) and NOREBOOT
+  cleared at probe; the arm accepted 600s (Timeleft counted).
+- The watchdog did NOT fire on the native hang past the 600s
+  ceiling; bootstatus=0. The CachyOS cmdline had `nowatchdog`
+  (removed ✓ persistent) — not the cause.
+- The remaining suspects: Limine disarms the TCO at handoff, or the
+  chipset reset path masks it. Both are defeated by the same move:
+
+THE KERNEL-OWNED iTCO (next session, first tranche):
+1. At native boot: read TCO_RLD (inl 0x404) + the NOREBOOT bit →
+   CMOS/beacons (the state at handoff, answers the no-fire).
+2. Program: the NOREBOOT clear (the PMC GCS reg, 0xf722a000+0x10
+   bit 5 — via the identity map) + the reload: outl(60000, 0x404)
+   (10ms units, v6 32-bit — the SETTIMEOUT 600 acceptance proves
+   the granularity).
+3. Pet: re-outl every ~1s in the PIT tick handler (vector 0x50).
+4. The exit path: stop petting — the exit/hang self-heals.
+5. The hang → the WDT fires → CachyOS → autonomous. The iTCO
+   survives handoffs (nowayout=1 ✓ compiled-in ✓ and Limine cannot
+   disarm what the kernel re-arms at boot).
