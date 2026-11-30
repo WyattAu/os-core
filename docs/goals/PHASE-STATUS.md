@@ -598,3 +598,29 @@ nowayout, systemd-fed) is armed for every cycle.
 Native is now the default boot path on hardware. Next: SMP proper
 (limine_smp AP startup — the MP response already carries per-CPU
 goto_address), then the GPU compute tranche (ADR-0021).
+
+## 2026-11-30 — SMP CONFIRMED ON REAL SILICON: aps=3 (the i5-7400's 3 APs alive)
+
+The native kernel publishes `limine_ap_entry` to every non-BSP CPU's
+`goto_address` (atomic release stores — Limine's parked-AP contract);
+each parked AP observes the store, jumps to the stub, and bumps the
+proof-of-life counter. First SMP hardware cycle:
+
+- `OMNIOSK RX: … cpus=4 aps=3` — **the BSP + all 3 APs alive**: four
+  CPUs executing kernel code on the i5-7400, counted by an atomic
+  counter incremented from three independent stacks.
+- The board returned autonomously after the smoke (the native reset
+  path ✓ on this boot).
+- The 0-feed count: the SBE publisher's 10-minute window expired
+  before this cycle — a fixture, not the milestone.
+
+The APs currently park in `hlt` after proof-of-life (per-CPU work
+belongs to the SMP tranche proper: per-CPU data, a tick for the APs,
+work-stealing off the omni-task scheduler). The instrument ladder
+that got here: C2→C6→C7 breadcrumbs, the entry-content diagnostic,
+and the pointer-array discovery — all measured, in this ledger.
+
+SMP next steps, in order: (1) per-AP stacks are Limine-provided ✓
+(reserved field), (2) AP lapic IDs from the response → LAPIC EOI
+path for AP timers, (3) route omni-task slots round-robin across
+CPUs, (4) the RSS/feed demo runs on two CPUs concurrently.
