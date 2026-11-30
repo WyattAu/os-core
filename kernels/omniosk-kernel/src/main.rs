@@ -66,6 +66,63 @@ pub static PERAP_TICKS: core::sync::atomic::AtomicU64 =
 pub static AP_ALIVE: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+/// The kernel-owned iTCO watchdog: armed at native boot, petted by
+/// the PIT tick, NOT petted once the exit path begins — any hang
+/// (boot, smoke, or exit) triggers the hardware reset and the board
+/// self-heals into CachyOS. TCOBASE=0x400 (IO, measured), the v6
+/// 32-bit reload register at +0x4.
+#[no_mangle]
+pub static WDT_ENABLED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// The WDT calibration/count diagnostic: count@arm, count@+1s,
+/// count@+2s, and the value written per pet — the exit beacon
+/// settles the register's time base empirically.
+#[no_mangle]
+pub static mut WDT_DIAG: [u32; 4] = [0; 4];
+
+fn outl(port: u16, v: u32) {
+    // SAFETY: TCO_RLD hardware programming, CPL 0.
+    unsafe { core::arch::asm!("out dx, eax", in("dx") port, in("eax") v) };
+}
+
+fn inl(port: u16) -> u32 {
+    let v: u32;
+    // SAFETY: TCO_RLD read, no side effects.
+    unsafe { core::arch::asm!("in eax, dx", out("eax") v, in("dx") port) };
+    v
+}
+
+/// Arms the kernel-owned watchdog: clears the TCO NOREBOOT bit (the
+/// PMC GCS register, MMIO at the PMC base + 0x10, bit 5), programs
+/// the reload count, and enables the pet gate.
+fn wdt_arm(count: u32) {
+    // SAFETY: the PMC GCS NOREBOOT clear + the TCO reload register,
+    // both identity-mapped below 4 GiB / IO ports, CPL 0.
+    unsafe {
+        const PMC_MMIO: u64 = 0xf722_a000;
+        const GCS: u64 = PMC_MMIO + 0x10;
+        const NOREBOOT: u32 = 1 << 5;
+        let gcs = GCS as *mut u32;
+        let v = gcs.read_volatile();
+        gcs.write_volatile(v & !NOREBOOT);
+
+        outl(0x404, count);
+        WDT_DIAG[0] = inl(0x404);
+    }
+    WDT_ENABLED.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reloads the countdown with `count` (the pet).
+fn wdt_pet(count: u32) {
+    outl(0x404, count);
+}
+
+/// Reads the current TCO count.
+fn wdt_count() -> u32 {
+    inl(0x404)
+}
+
 core::arch::global_asm!(
     ".section .text",
     ".global ap_timer_isr",
@@ -99,6 +156,11 @@ core::arch::global_asm!(
     "    rdmsr",
     "    or eax, 0x800",
     "    wrmsr",
+    /* The software enable: the spurious-vector register (0xF0) bit 8
+       — without it the LAPIC is soft-disabled and the timer never
+       counts (the readback proves: the count register holds the
+       written value, unmodified). Vector 0xFF + enable = 0x1FF. */
+    "    mov dword ptr [r15 + 0xF0], 0x1FF",
     "    lidt [rip + IDT_DESC]",
     "    mov ecx, 0x1B",
     "    rdmsr",
@@ -107,14 +169,14 @@ core::arch::global_asm!(
     "    movabs r8, 0xfffff000",
     "    and rax, r8",
     "    mov r15, rax",
-    "    mov dword ptr [r15 + 0x832], 0x51",
+    "    mov dword ptr [r15 + 0x320], 0x51",
     "    mov dword ptr [r15 + 0x3E0], 0x3",
     "    mov dword ptr [r15 + 0x380], 0x40000",
     /* Read-back: LVT, divide cfg, initial count, EAE|TPR — stored
        into AP_LAPIC_STATE; the BSP beacons it verbatim (one boot
        names the mis-programmed register). */
     "    lea rbx, [rip + AP_LAPIC_STATE]",
-    "    mov eax, [r15 + 0x832]",
+    "    mov eax, [r15 + 0x320]",
     "    mov [rbx], eax",
     "    mov eax, [r15 + 0x3E0]",
     "    mov [rbx + 4], eax",
@@ -898,7 +960,23 @@ fn rdmsr(msr: u32) -> u64 {
 /// outstanding.
 #[no_mangle]
 extern "C" fn timer_tick() {
-    TIMER_TICKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let ticks_now = TIMER_TICKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    // The kernel-owned WDT pet: once per second, reload the TCO
+    // countdown. The pet gate clears on the exit path. The first two
+    // pets also capture the count decay (the calibration diagnostics).
+    if WDT_ENABLED.load(core::sync::atomic::Ordering::Relaxed)
+        && ticks_now % 1000 == 0
+    {
+        // SAFETY: static mut diag slots, sole writer (the PIT ISR).
+        unsafe {
+            if WDT_DIAG[1] == 0 {
+                WDT_DIAG[1] = inl(0x404);
+            } else if WDT_DIAG[2] == 0 {
+                WDT_DIAG[2] = inl(0x404);
+            }
+        }
+        wdt_pet(600);
+    }
     sched_isr_tick();
     // PIC non-specific EOI (OCW2).
     outb(0x20, 0x20);
@@ -2200,7 +2278,6 @@ extern "C" fn kernel_main() -> ! {
         // SAFETY: asm-defined extern static, read-only address take.
         let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
         idt_set(0x51, ap_isr as *const () as usize);
-        let mut aps_expected = 0usize;
         if let Some((cpus_arr, count, bsp)) = limine::mp_cpus() {
             let entry = core::ptr::addr_of!(limine_ap_entry) as *const () as u64;
             for i in 0..count as usize {
@@ -3160,6 +3237,40 @@ extern "C" fn kernel_main() -> ! {
             }
             let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK MMDIAG");
             beacon(nic, &mut uart, tag_str);
+        }
+        // The WDT calibration: count@arm, count@+1s, count@+2s — the
+        // decay rate settles the TCO register's time base empirically.
+        if WDT_ENABLED.swap(false, core::sync::atomic::Ordering::Relaxed) {
+            if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
+                // SAFETY: static mut calibration slots, read-only here.
+                let (c0, c1, c2, written) = unsafe {
+                    (WDT_DIAG[0], WDT_DIAG[1], WDT_DIAG[2], WDT_DIAG[3])
+                };
+                let mut tag = [0u8; 128];
+                let mut i = 0usize;
+                for c in b"OMNIOSK WDT: c0=" {
+                    tag[i] = *c;
+                    i += 1;
+                }
+                i += push_hex32(&mut tag[i..], c0);
+                for c in b" c1=" {
+                    tag[i] = *c;
+                    i += 1;
+                }
+                i += push_hex32(&mut tag[i..], c1);
+                for c in b" c2=" {
+                    tag[i] = *c;
+                    i += 1;
+                }
+                i += push_hex32(&mut tag[i..], c2);
+                for c in b" pet=" {
+                    tag[i] = *c;
+                    i += 1;
+                }
+                i += push_hex32(&mut tag[i..], 600);
+                let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK WDT");
+                beacon(nic, &mut uart, tag_str);
+            }
         }
     }
 
