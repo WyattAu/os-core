@@ -235,8 +235,43 @@ pub fn mp() -> Option<(u64, u32)> {
             ((r + 16) as *const u64).read_volatile(),
         )
     };
-    let _ = flags_bsp;
     Some((cpu_count, (flags_bsp >> 32) as u32))
+}
+
+/// MP: (cpus pointer-array VA, cpu_count, bsp_lapic_id). The array
+/// holds `count` u64 pointers to mp_info structs (HHDM VAs — mapped
+/// and readable on the handed-over tables).
+pub fn mp_cpus() -> Option<(u64, u64, u32)> {
+    let r = resp(core::ptr::addr_of!(req_mp))?;
+    // SAFETY: MP response fields, read-only.
+    let (flags_bsp, cpu_count, cpus) = unsafe {
+        (
+            ((r + 8) as *const u64).read_volatile(),
+            ((r + 16) as *const u64).read_volatile(),
+            ((r + 24) as *const u64).read_volatile(),
+        )
+    };
+    if cpus == 0 || cpu_count == 0 {
+        return None;
+    }
+    Some((cpus, cpu_count, (flags_bsp >> 32) as u32))
+}
+
+/// Reads a u32 field of an mp_info struct (offset 4 = lapic_id).
+/// SAFETY: mp_info struct, read-only.
+pub fn mp_lapic_id(mp_info_va: u64) -> u32 {
+    unsafe { ((mp_info_va + 4) as *const u32).read_volatile() }
+}
+
+/// Publishes the AP entry point for one parked CPU: an atomic store
+/// (x86 stores are release by nature; the parked CPU observes with
+/// acquire) to `goto_address` (mp_info offset 16). The store itself
+/// triggers the parked CPU's jump.
+/// SAFETY: mp_info struct field write, Limine's documented contract.
+pub fn mp_publish_goto(mp_info_va: u64, entry: u64) {
+    unsafe {
+        core::ptr::write_volatile((mp_info_va + 16) as *mut u64, entry);
+    }
 }
 
 /// HHDM offset (base revision 0 covers every memory-map region).

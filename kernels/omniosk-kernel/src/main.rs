@@ -43,6 +43,11 @@ mod cmos;
 mod fb;
 mod limine;
 
+/// The first AP's LAPIC readback (the stub stores: LVT, divide cfg,
+/// initial count, EAE|TPR) — the exit block beacons it verbatim.
+#[no_mangle]
+pub static mut AP_LAPIC_STATE: [u32; 4] = [0; 4];
+
 /// AP-side LAPIC timer ticks: each AP programs its own LAPIC timer
 /// (vector 0x51) and its ISR bumps this — the proof that the APs run
 /// their own interrupt sources, not just the BSP's.
@@ -99,6 +104,24 @@ core::arch::global_asm!(
     "    mov dword ptr [r15 + 0x832], 0x51",
     "    mov dword ptr [r15 + 0x3E0], 0x3",
     "    mov dword ptr [r15 + 0x380], 0x40000",
+    /* Read-back: LVT, divide cfg, initial count, EAE|TPR — stored
+       into AP_LAPIC_STATE; the BSP beacons it verbatim (one boot
+       names the mis-programmed register). */
+    "    lea rbx, [rip + AP_LAPIC_STATE]",
+    "    mov eax, [r15 + 0x832]",
+    "    mov [rbx], eax",
+    "    mov eax, [r15 + 0x3E0]",
+    "    mov [rbx + 4], eax",
+    "    mov eax, [r15 + 0x380]",
+    "    mov [rbx + 8], eax",
+    "    mov eax, [r15 + 0x80]",
+    "    mov [rbx + 12], eax",
+    "    mov ecx, 0x1B",
+    "    rdmsr",
+    "    test dl, 0x8",
+    "    jz 2f",
+    "    or dword ptr [rbx + 12], 0x80",
+    "2:",
     "    sti",
     "1:",
     "    hlt",
@@ -1175,6 +1198,19 @@ fn beacon(nic: &mut rtl8168::Nic, uart: &mut Serial<RawPorts>, tag: &str) -> boo
     any
 }
 
+/// Writes `v` as 8 lowercase hex digits into `buf`, returns 8.
+fn push_hex32(buf: &mut [u8], v: u32) -> usize {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut n = 0usize;
+    let mut shift = 28i32;
+    while shift >= 0 {
+        buf[n] = HEX[(((v >> shift) & 0xF) as usize)];
+        n += 1;
+        shift -= 4;
+    }
+    n
+}
+
 /// Writes `v` in decimal into `buf`, returns bytes written.
 fn push_dec(buf: &mut [u8], mut v: usize) -> usize {
     if v == 0 {
@@ -2121,6 +2157,7 @@ extern "C" fn kernel_main() -> ! {
         let mbi = unsafe { core::ptr::addr_of!(mbi_ptr).read_volatile() };
         fb::init(mbi as usize);
     }
+    let mut aps_expected = 0usize;
     if boot_protocol() == 4 {
         // DMA slide first: everything below can hand buffers to
         // hardware.
@@ -3055,6 +3092,41 @@ extern "C" fn kernel_main() -> ! {
             cmos::write_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
             uart.write_str(tag_str);
             uart.write_str("\n");
+        }
+    }
+
+    // The AP's LAPIC readback: one beacon names the mis-programmed
+    // register (lvt / divide / count / EAE|TPR) — perap=0's answer.
+    if aps_expected > 0 {
+        if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
+            let st = core::ptr::addr_of!(AP_LAPIC_STATE);
+            // SAFETY: static mut, written by the AP before its park.
+            let (lvt, dcfg, cnt, tpr) =
+                unsafe { ((*st)[0], (*st)[1], (*st)[2], (*st)[3]) };
+            let mut tag = [0u8; 96];
+            let mut i = 0usize;
+            for c in b"OMNIOSK APLAP: lvt=" {
+                tag[i] = *c;
+                i += 1;
+            }
+            i += push_hex32(&mut tag[i..], lvt);
+            for c in b" dcfg=" {
+                tag[i] = *c;
+                i += 1;
+            }
+            i += push_hex32(&mut tag[i..], dcfg);
+            for c in b" cnt=" {
+                tag[i] = *c;
+                i += 1;
+            }
+            i += push_hex32(&mut tag[i..], cnt);
+            for c in b" tpr=" {
+                tag[i] = *c;
+                i += 1;
+            }
+            i += push_hex32(&mut tag[i..], tpr);
+            let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK APLAP");
+            beacon(nic, &mut uart, tag_str);
         }
     }
 
