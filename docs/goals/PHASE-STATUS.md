@@ -624,3 +624,28 @@ SMP next steps, in order: (1) per-AP stacks are Limine-provided ✓
 (reserved field), (2) AP lapic IDs from the response → LAPIC EOI
 path for AP timers, (3) route omni-task slots round-robin across
 CPUs, (4) the RSS/feed demo runs on two CPUs concurrently.
+
+## 2026-11-30 — per-AP LAPIC timer (SMP increment 1) — SPEC, next session
+
+The design, fully specified (the first implementation attempt hit
+the dev-tree flap mid-edit; this spec is the contract, re-applicable
+in one pass):
+
+1. `pub static PERAP_TICKS: AtomicU64` (no_mangle, module scope).
+2. The AP stub (`limine_ap_entry`) after the proof-of-life increment:
+   MSR 0x1B -> LAPIC base (r15); `[r15+0x832]=0x51` (LVT timer,
+   vector 0x51 unmasked); `[r15+0x3E0]=3` (divide /16);
+   `[r15+0x380]=0x40000` (initial count); `sti`; park in hlt.
+3. A new asm ISR `ap_timer_isr`: `lock inc PERAP_TICKS`; MSR 0x1B ->
+   base; `[base+0xB0]=0` (EOI); `iretq`. (Global asm block before the
+   entry64 block.)
+4. `idt_set(0x51, ap_timer_isr)` in timer_start (the shared IDT —
+   the BSP never programs its LAPIC timer, so only the APs take it).
+5. The RX summary gains ` perap=N` (PERAP_TICKS read).
+
+Expected: perap grows at ~tens of ticks/sec on hardware — the APs
+running their own interrupt sources. QEMU -smp 1: perap=0. The gate
+asserts stay unchanged. The LAPIC MMIO is identity-mapped below
+4 GiB (base revision 0). The watchdog no-fire also needs one
+shutdown-moment TCO1_CNT/TCO_RLD register capture (NOREBOOT-vs-
+shutdown-release) — same session.
