@@ -676,3 +676,29 @@ CMOS echo slots — one cycle names the mis-programmed register.
 Also fixed this cycle: the IDT 0x51 gate installs BEFORE the AP
 publish (the ~40ms LAPIC-vs-IDT race); the stub enables the LAPIC
 and loads our IDT (the parked APs arrive with Limine's IDTR).
+
+## 2026-11-30 (final) — the spurious-vector enable didn't unblock perap; state parked
+
+The spurious-vector enable (0xF0 = 0x1FF: the LAPIC soft-enable +
+vector 0xFF) joined the EAE/LVT/divide/count sequence. Result: the
+cycle completed (PERSIST ✓ the board returned ✓) but **perap=0 AND
+feed=0** — the RX path DEGRADED (the 02:51 cycle: 4 feed ✓; this
+cycle: 0 ✗). The AP-side interrupt delivery interacts with the RX
+path in a way hand-analysis hasn't resolved: the candidates are the
+spurious vector 0xFF hitting a not-present IDT gate on the APs (the
+LAPIC suppresses spurious delivery per the SDM, but the interaction
+with our minimal IDT is unverified) and the AP's `sti` opening a
+door to unhandled device interrupts on the APs (the PIC IRQs route
+to the BSP only per the 8259 mask, but the AP's local sources
+(LINT0/LINT1/error) are unmasked-in-reset and now armed).
+
+STATE PARKED (safe): the mb2 loop restored and proven; the native
+seam works end-to-end EXCEPT the AP-side interrupts (perap=0);
+`qemu-limine-native` green; everything committed. The next session
+needs the board's SERIAL CONSOLE on the native path (the AP-side
+faults are invisible over the UDP beacons) — with a serial capture,
+the AP's fault/hang state resolves in one boot. The M710q's front
+panel has no serial; the fb mirror prints the BSP's console but the
+AP-side writes race the BSP's glyph renderer — a per-AP fb line
+(lock-protected) is the remote-visibility fix for the AP-side
+faults, next session, BEFORE re-attempting the AP interrupts.
