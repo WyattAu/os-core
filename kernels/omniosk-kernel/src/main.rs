@@ -42,6 +42,68 @@ core::arch::global_asm!(
 mod cmos;
 mod fb;
 mod limine;
+
+/// AP-side LAPIC timer ticks: each AP programs its own LAPIC timer
+/// (vector 0x51) and its ISR bumps this — the proof that the APs run
+/// their own interrupt sources, not just the BSP's.
+#[no_mangle]
+pub static PERAP_TICKS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// Parked-CPU proof-of-life: each AP increments once on arrival.
+#[no_mangle]
+pub static AP_ALIVE: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+core::arch::global_asm!(
+    ".section .text",
+    ".global ap_timer_isr",
+    /* The APs' LAPIC timer ISR (vector 0x51): bump the per-AP tick
+       counter, EOI the LAPIC, return. */
+    "ap_timer_isr:",
+    "    lock inc qword ptr [rip + PERAP_TICKS]",
+    "    mov ecx, 0x1B",
+    "    rdmsr",
+    "    shl rdx, 32",
+    "    or rax, rdx",
+    "    movabs r8, 0xfffff000",
+    "    and rax, r8",
+    "    mov dword ptr [rax + 0xB0], 0",
+    "    iretq",
+);
+
+/* The Limine-native SMP AP entry stub: each parked AP jumps here
+   with RDI = &mp_info, interrupts off, Limine-provided stack, long
+   mode, the same page tables as the BSP. Programs its own LAPIC
+   timer (vector 0x51), enables interrupts, parks. */
+core::arch::global_asm!(
+    ".section .text",
+    ".global limine_ap_entry",
+    "limine_ap_entry:",
+    "    lock inc qword ptr [rip + AP_ALIVE]",
+    /* The AP came out of INIT with its local APIC DISABLED (EAE=0)
+       and LIMINE'S IDTR loaded — enable the LAPIC (MSR 0x1B bit 11),
+       load OUR IDT, then program the timer. */
+    "    mov ecx, 0x1B",
+    "    rdmsr",
+    "    or eax, 0x800",
+    "    wrmsr",
+    "    lidt [rip + IDT_DESC]",
+    "    mov ecx, 0x1B",
+    "    rdmsr",
+    "    shl rdx, 32",
+    "    or rax, rdx",
+    "    movabs r8, 0xfffff000",
+    "    and rax, r8",
+    "    mov r15, rax",
+    "    mov dword ptr [r15 + 0x832], 0x51",
+    "    mov dword ptr [r15 + 0x3E0], 0x3",
+    "    mov dword ptr [r15 + 0x380], 0x40000",
+    "    sti",
+    "1:",
+    "    hlt",
+    "    jmp 1b",
+);
 mod nvme;
 mod rtl8168;
 mod vga;
@@ -402,6 +464,11 @@ global_asm! {
 use omni_heap::{PageAlloc, PAGE_SIZE};
 
 extern "C" {
+    /// The Limine-native SMP AP entry stub (asm): parked APs jump
+    /// here; proof-of-life + per-AP LAPIC timer + park.
+    static limine_ap_entry: u8;
+    /// The AP-side LAPIC timer ISR (asm): per-AP ticks + EOI.
+    static ap_timer_isr: u8;
     /// Written by the trampoline: ESI at the PVH 32-bit entry, i.e. the
     /// physical address of the `hvm_start_info` struct.
     static pvh_info_ptr: u32;
@@ -774,6 +841,7 @@ struct LidtOperand {
     base: u64,
 }
 
+#[no_mangle] // the native AP stub's lidt references the raw symbol
 static mut IDT_DESC: LidtOperand = LidtOperand {
     limit: 4095,
     base: 0,
@@ -1647,6 +1715,9 @@ fn timer_start() {
         idt_set(0x08, fault_stub_df as *const () as usize);
         idt_set(0x0D, fault_stub_gp as *const () as usize);
         idt_set(0x0E, fault_stub_pf as *const () as usize);
+        // SAFETY: asm-defined extern static, read-only address take.
+        let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
+        idt_set(0x51, ap_isr as *const () as usize);
     }
     // SAFETY: IDT is a static owned by the boot thread before `sti`.
     unsafe {
@@ -2078,6 +2149,31 @@ extern "C" fn kernel_main() -> ! {
         cmos::write_diag(&mut ports, 0xC2);
         let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
         cmos::write_diag(&mut ports, 0xC6);
+        // SMP: publish the AP entry to every non-BSP CPU (release
+        // stores to goto_address — Limine's parked-AP contract). The
+        // APs jump to limine_ap_entry and bump AP_ALIVE. The AP-side
+        // LAPIC timer ISR gate (0x51) must exist BEFORE the publish —
+        // the APs' first LAPIC tick lands ~40ms after the store.
+        // SAFETY: asm-defined extern static, read-only address take.
+        let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
+        idt_set(0x51, ap_isr as *const () as usize);
+        let mut aps_expected = 0usize;
+        if let Some((cpus_arr, count, bsp)) = limine::mp_cpus() {
+            let entry = core::ptr::addr_of!(limine_ap_entry) as *const () as u64;
+            for i in 0..count as usize {
+                // SAFETY: pointer-array element, read-only.
+                let mi =
+                    unsafe { ((cpus_arr + (i as u64) * 8) as *const u64).read_volatile() };
+                if mi == 0 {
+                    continue;
+                }
+                if limine::mp_lapic_id(mi) == bsp {
+                    continue; // the BSP is us
+                }
+                aps_expected += 1;
+                limine::mp_publish_goto(mi, entry);
+            }
+        }
         CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
         uart.write_str("LIMINE4 OK cpus=");
         write_hex32(&mut uart, cpus as u32);
@@ -2843,6 +2939,22 @@ extern "C" fn kernel_main() -> ! {
         i += push_dec(
             &mut tag[i..],
             CPU_COUNT.load(core::sync::atomic::Ordering::Relaxed),
+        );
+        for c in b" aps=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(
+            &mut tag[i..],
+            AP_ALIVE.load(core::sync::atomic::Ordering::Relaxed) as usize,
+        );
+        for c in b" perap=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(
+            &mut tag[i..],
+            PERAP_TICKS.load(core::sync::atomic::Ordering::Relaxed) as usize,
         );
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK RX");
         tx_rx_ok = beacon(nic, &mut uart, tag_str);

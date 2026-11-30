@@ -649,3 +649,30 @@ asserts stay unchanged. The LAPIC MMIO is identity-mapped below
 4 GiB (base revision 0). The watchdog no-fire also needs one
 shutdown-moment TCO1_CNT/TCO_RLD register capture (NOREBOOT-vs-
 shutdown-release) — same session.
+
+## 2026-11-30 — per-AP LAPIC timer attempt: perap=0; self-service diagnostic loop live
+
+The per-AP LAPIC timer (SMP increment 1) deployed: the AP stub
+enables its local APIC (EAE), loads OUR IDT (the parked APs arrive
+with LIMINE'S IDTR), programs the LVT timer (vector 0x51, /16,
+count 0x40000), sti, parks. Result: **perap=0** — the APs are alive
+(aps=3 ✓) but their LAPIC timer interrupts never landed.
+
+The autonomous diagnostic loop is now live: the native cycle
+completes and returns the board WITHOUT any manual step (the native
+reset path ✓); re-arming + re-firing is pure SSH. Each iteration
+costs ~2 minutes and yields the CMOS breadcrumb.
+
+The perap=0 candidates, in order: (1) the AP's EAE enable didn't
+take (the wrmsr or the MSR index under the parked state); (2) the
+LVT timer entry masked or the delivery blocked (the AP's task
+priority register (TPR) non-zero at arrival?); (3) the ISR's EOI/
+counter path faulted silently (the ISR runs on the AP's stack —
+Limine's reserved-field stack — mapped ✓ presumed). The next
+instrument: the AP stub reads back its own LAPIC state (EAE, LVT,
+count, TPR) after programming and writes the four bytes into the
+CMOS echo slots — one cycle names the mis-programmed register.
+
+Also fixed this cycle: the IDT 0x51 gate installs BEFORE the AP
+publish (the ~40ms LAPIC-vs-IDT race); the stub enables the LAPIC
+and loads our IDT (the parked APs arrive with Limine's IDTR).
