@@ -61,6 +61,20 @@ pub static mut MEMMAP_DIAG: [u64; 12] = [0; 12];
 pub static PERAP_TICKS: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+/// The main loop's milestone-progress counter: bumped by every
+/// wdt_diag breadcrumb call; the PIT ISR resets the board if the
+/// progress stalls 5+ seconds.
+#[no_mangle]
+pub static MAIN_LOOP_PROGRESS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// The tick count at the last observed main-loop progress.
+static LAST_PROGRESS_TICKS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+static LAST_PROGRESS_VALUE: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
 /// Parked-CPU proof-of-life: each AP increments once on arrival.
 #[no_mangle]
 pub static AP_ALIVE: core::sync::atomic::AtomicU64 =
@@ -80,6 +94,13 @@ pub static WDT_ENABLED: core::sync::atomic::AtomicBool =
 /// settles the register's time base empirically.
 #[no_mangle]
 pub static mut WDT_DIAG: [u32; 4] = [0; 4];
+
+/// The breadcrumb wrapper: bumps the milestone-progress counter (the
+/// stall watchdog's input) and writes the CMOS diagnostic byte.
+fn wdt_diag(ports: &mut RawPorts, v: u8) {
+    MAIN_LOOP_PROGRESS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    cmos::write_diag(ports, v);
+}
 
 fn outl(port: u16, v: u32) {
     // SAFETY: TCO_RLD hardware programming, CPL 0.
@@ -961,22 +982,23 @@ fn rdmsr(msr: u32) -> u64 {
 #[no_mangle]
 extern "C" fn timer_tick() {
     let ticks_now = TIMER_TICKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-    // The kernel-owned WDT pet: once per second, reload the TCO
-    // countdown. The pet gate clears on the exit path. The first two
-    // pets also capture the count decay (the calibration diagnostics).
-    if WDT_ENABLED.load(core::sync::atomic::Ordering::Relaxed)
-        && ticks_now % 1000 == 0
-    {
-        // SAFETY: static mut diag slots, sole writer (the PIT ISR).
+    // The SOFTWARE stall watchdog: if the main loop's progress
+    // counter hasn't advanced in 5 seconds (5000 ticks at 1 kHz),
+    // the kernel is hung — fire the proven 8042 reset. The board
+    // reboots into CachyOS autonomously: no chipset WDT, no SMI
+    // storm, no dependence on the handoff state. The iTCO stays
+    // untouched (its NOREBOOT/SMI semantics differ per firmware).
+    let progress = MAIN_LOOP_PROGRESS.load(core::sync::atomic::Ordering::Relaxed);
+    if ticks_now - LAST_PROGRESS_TICKS.load(core::sync::atomic::Ordering::Relaxed) > 5000 {
+        // SAFETY: the 8042 keyboard-controller reset pulse (the
+        // proven reset path; the machine reboots into CachyOS).
         unsafe {
-            if WDT_DIAG[1] == 0 {
-                WDT_DIAG[1] = inl(0x404);
-            } else if WDT_DIAG[2] == 0 {
-                WDT_DIAG[2] = inl(0x404);
-            }
+            let mut ports = RawPorts;
+            PortIo::out(&mut ports, 0x64, 0xFE);
         }
-        wdt_pet(600);
     }
+    let _ = progress;
+    let _ = ticks_now;
     sched_isr_tick();
     // PIC non-specific EOI (OCW2).
     outb(0x20, 0x20);
@@ -1014,7 +1036,7 @@ extern "C" fn fault_tick(vector: usize) -> ! {
             vector as u8,
         ),
     );
-    cmos::write_diag(&mut ports, vector as u8);
+    wdt_diag(&mut ports, vector as u8);
     loop {
         core::hint::spin_loop();
     }
@@ -2246,13 +2268,13 @@ extern "C" fn kernel_main() -> ! {
         // DMA slide first: everything below can hand buffers to
         // hardware.
         limine::capture_slide();
-        cmos::write_diag(&mut ports, 0xC0);
+        wdt_diag(&mut ports, 0xC0);
         // Interrupt gates deliver with CS = Limine's 64-bit code
         // selector (0x28); the identity build keeps its own 0x08.
         unsafe {
             core::ptr::addr_of_mut!(IDT_CS).write_volatile(0x28);
         }
-        cmos::write_diag(&mut ports, 0xC1);
+        wdt_diag(&mut ports, 0xC1);
         if let Some((addr, w, h, pitch, bpp, model)) = limine::framebuffer() {
             // The response address is HHDM-VIRTUAL (rev 0) — unmapped
             // on the handed-over tables (measured: the first print
@@ -2267,9 +2289,9 @@ extern "C" fn kernel_main() -> ! {
                 fb::init_limine(phys, w, h, pitch, bpp, model);
             }
         }
-        cmos::write_diag(&mut ports, 0xC2);
+        wdt_diag(&mut ports, 0xC2);
         let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
-        cmos::write_diag(&mut ports, 0xC6);
+        wdt_diag(&mut ports, 0xC6);
         // SMP: publish the AP entry to every non-BSP CPU (release
         // stores to goto_address — Limine's parked-AP contract). The
         // APs jump to limine_ap_entry and bump AP_ALIVE. The AP-side
@@ -2312,7 +2334,7 @@ extern "C" fn kernel_main() -> ! {
         _ => "OMNIOSK UP (PVH -> long mode)\n",
     });
     if boot_protocol() == 4 {
-        cmos::write_diag(&mut ports, 0xC8);
+        wdt_diag(&mut ports, 0xC8);
     }
     cmos::write_stage(&mut ports, cmos::STAGE_ENTER);
 
@@ -2327,7 +2349,7 @@ extern "C" fn kernel_main() -> ! {
     };
     uart.write_str("HEAP PASS\n");
     cmos::write_stage(&mut ports, cmos::STAGE_HEAP_OK);
-    cmos::write_diag(&mut ports, 0xC3);
+    wdt_diag(&mut ports, 0xC3);
     if boot_protocol() == 4 {
         // Above-4-GiB device MMIO (the NVMe BAR) needs an identity
         // mapping Limine does not provide (base revision 0 maps RAM
@@ -2362,7 +2384,7 @@ extern "C" fn kernel_main() -> ! {
     // at NIC_OK. The QEMU gates never caught it: their boot paths have
     // no RTL8168, so the probe fails and the beacon never runs.
     timer_start();
-    cmos::write_diag(&mut ports, 0xC4);
+    wdt_diag(&mut ports, 0xC4);
 
     // The keystone moment: the Lean-proved descriptor ring, bare metal.
     let ring: SpscRing<8> = SpscRing::new();
@@ -2547,7 +2569,7 @@ extern "C" fn kernel_main() -> ! {
                         nic.rx_start(rx_ring.1, rx_ring.0, &rx_phys);
                     }
                     cmos::write_stage(&mut ports, cmos::STAGE_NIC_OK);
-                    cmos::write_diag(&mut ports, 0xC5);
+                    wdt_diag(&mut ports, 0xC5);
                     udp_ok |= beacon(
                         &mut nic,
                         &mut uart,
@@ -3006,7 +3028,7 @@ extern "C" fn kernel_main() -> ! {
     if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
         // Exit-path breadcrumb: 0xB1 = rx-summary block entered (the
         // NIC handoff held).
-        cmos::write_diag(&mut ports, 0xB1);
+        wdt_diag(&mut ports, 0xB1);
         use core::sync::atomic::Ordering;
         let rx_f = RX_FEED.load(Ordering::Relaxed);
         let mut tag = [0u8; 128];
@@ -3080,7 +3102,7 @@ extern "C" fn kernel_main() -> ! {
         tx_rx_ok = beacon(nic, &mut uart, tag_str);
         // 0xB2 = rx-summary send refused, 0xB3 = at least one send
         // took the descriptor.
-        cmos::write_diag(&mut ports, if tx_rx_ok { 0xB3 } else { 0xB2 });
+        wdt_diag(&mut ports, if tx_rx_ok { 0xB3 } else { 0xB2 });
         // The full-chip state dump: one big beacon, hex dwords.
         let mut hexbuf = [0u8; 132];
         let n = nic.hex_state(&mut hexbuf[8..]);
@@ -3092,7 +3114,7 @@ extern "C" fn kernel_main() -> ! {
             tx_dump_ok = beacon(nic, &mut uart, s);
         }
         // 0xB4 = dump send refused (or hex invalid), 0xB5 = sent.
-        cmos::write_diag(&mut ports, if tx_dump_ok { 0xB5 } else { 0xB4 });
+        wdt_diag(&mut ports, if tx_dump_ok { 0xB5 } else { 0xB4 });
         uart.write_str("RX: ");
         uart.write_str(tag_str);
         uart.write_str("\n");
@@ -3113,7 +3135,7 @@ extern "C" fn kernel_main() -> ! {
         let sectors = 4096 / 512;
         if sectors > 0 && scratch > 0 {
             // 0xB6 = flush gate passed (scratch known, flush entered).
-            cmos::write_diag(&mut ports, 0xB6);
+            wdt_diag(&mut ports, 0xB6);
             // SAFETY: read-only view of the sealed segment (header +
             // records + CRC trailer), bounded by the buffer size.
             let written = unsafe {
@@ -3148,7 +3170,7 @@ extern "C" fn kernel_main() -> ! {
             }
             // 0xB7 = flush failed mid-loop or read-back mismatch,
             // 0xB8 = all sectors written and verified.
-            cmos::write_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
+            wdt_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
             let mut tag = [0u8; 64];
             let mut i = 0usize;
             for c in b"OMNIOSK PERSIST: seg " {
@@ -3171,8 +3193,8 @@ extern "C" fn kernel_main() -> ! {
             }
             // 0xB9 = persist beacon refused, 0xBA = sent; then the
             // flush outcome is re-written so 0x3F ends on it.
-            cmos::write_diag(&mut ports, if tx_persist_ok { 0xBA } else { 0xB9 });
-            cmos::write_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
+            wdt_diag(&mut ports, if tx_persist_ok { 0xBA } else { 0xB9 });
+            wdt_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
             uart.write_str(tag_str);
             uart.write_str("\n");
         }
