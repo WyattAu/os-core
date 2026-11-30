@@ -48,6 +48,12 @@ mod limine;
 #[no_mangle]
 pub static mut AP_LAPIC_STATE: [u32; 4] = [0; 4];
 
+/// The memory-map walk's dual-path diagnostic (the first two entries:
+/// pointer VA, physical VA, identity base/len, HHDM-deref base) —
+/// beaconed at the exit; settles which mapping serves the structs.
+#[no_mangle]
+pub static mut MEMMAP_DIAG: [u64; 12] = [0; 12];
+
 /// AP-side LAPIC timer ticks: each AP programs its own LAPIC timer
 /// (vector 0x51) and its ISR bumps this — the proof that the APs run
 /// their own interrupt sources, not just the BSP's.
@@ -624,20 +630,20 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
                         ((e + 16) as *const u64).read_volatile(),
                     )
                 };
-                if i < 4 {
-                    // Diagnostic: the first four entries' content.
-                    let mut dbg_uart = Serial::new(RawPorts, COM1);
-                    dbg_uart.write_str("mmio-walk e");
-                    write_hex32(&mut dbg_uart, i as u32);
-                    dbg_uart.write_str(" b=");
-                    write_hex32(&mut dbg_uart, (base >> 32) as u32);
-                    dbg_uart.write_str("/");
-                    write_hex32(&mut dbg_uart, base as u32);
-                    dbg_uart.write_str(" l=");
-                    write_hex32(&mut dbg_uart, length as u32);
-                    dbg_uart.write_str(" t=");
-                    write_hex32(&mut dbg_uart, rtype as u32);
-                    dbg_uart.write_str("\n");
+                if i < 2 {
+                    // Dual-path diagnostic (beaconed at the exit): the
+                    // identity-deref content vs the raw HHDM VA deref.
+                    let via_hdm_base =
+                        unsafe { (entry_va as *const u64).read_volatile() };
+                    // SAFETY: static mut diagnostic slots, sole writer.
+                    unsafe {
+                        MEMMAP_DIAG[i * 6] = entry_va;
+                        MEMMAP_DIAG[i * 6 + 1] = e as u64;
+                        MEMMAP_DIAG[i * 6 + 2] = base;
+                        MEMMAP_DIAG[i * 6 + 3] = length;
+                        MEMMAP_DIAG[i * 6 + 4] = rtype;
+                        MEMMAP_DIAG[i * 6 + 5] = via_hdm_base;
+                    }
                 }
                 if rtype != 0 {
                     continue; // usable RAM only
@@ -3126,6 +3132,33 @@ extern "C" fn kernel_main() -> ! {
             }
             i += push_hex32(&mut tag[i..], tpr);
             let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK APLAP");
+            beacon(nic, &mut uart, tag_str);
+        }
+        // The memory-map walk's dual-path diagnostic: 12 words (2
+        // entries × [pva, epa, base, len, type, hhdm-deref]) — one
+        // boot settles which mapping serves the entry structs.
+        if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
+            let st = core::ptr::addr_of!(MEMMAP_DIAG);
+            // SAFETY: static mut, written by the heap walk.
+            let words: [u64; 12] = unsafe { *st };
+            let mut tag = [0u8; 320];
+            let mut i = 0usize;
+            for c in b"OMNIOSK MMDIAG:" {
+                tag[i] = *c;
+                i += 1;
+            }
+            for w in words {
+                tag[i] = b' ';
+                i += 1;
+                let mut shift = 60i32;
+                while shift >= 0 {
+                    const HEX: &[u8; 16] = b"0123456789abcdef";
+                    tag[i] = HEX[(((w >> shift) & 0xF) as usize)];
+                    i += 1;
+                    shift -= 4;
+                }
+            }
+            let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK MMDIAG");
             beacon(nic, &mut uart, tag_str);
         }
     }
