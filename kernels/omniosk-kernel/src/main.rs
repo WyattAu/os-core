@@ -69,11 +69,11 @@ pub static MAIN_LOOP_PROGRESS: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
 /// The tick count at the last observed main-loop progress.
-static LAST_PROGRESS_TICKS: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+static LAST_PROGRESS_TICKS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
 
-static LAST_PROGRESS_VALUE: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+static LAST_PROGRESS_VALUE: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
 
 /// Parked-CPU proof-of-life: each AP increments once on arrival.
 #[no_mangle]
@@ -989,16 +989,23 @@ extern "C" fn timer_tick() {
     // storm, no dependence on the handoff state. The iTCO stays
     // untouched (its NOREBOOT/SMI semantics differ per firmware).
     let progress = MAIN_LOOP_PROGRESS.load(core::sync::atomic::Ordering::Relaxed);
-    if ticks_now - LAST_PROGRESS_TICKS.load(core::sync::atomic::Ordering::Relaxed) > 5000 {
+    let last_t = LAST_PROGRESS_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let last_p = LAST_PROGRESS_VALUE.load(core::sync::atomic::Ordering::Relaxed);
+    if progress != last_p {
+        // SAFETY: static mut diag pair, sole writer (the PIT ISR).
+        unsafe {
+            LAST_PROGRESS_VALUE.store(progress as u64, core::sync::atomic::Ordering::Relaxed);
+            LAST_PROGRESS_TICKS.store(ticks_now as u64, core::sync::atomic::Ordering::Relaxed);
+        }
+    } else if (ticks_now as u64) - last_t > 5000 && (ticks_now as u64) > 6000 {
+        // The boot stalled 5+ seconds: fire the proven 8042 reset.
         // SAFETY: the 8042 keyboard-controller reset pulse (the
-        // proven reset path; the machine reboots into CachyOS).
+        // machine reboots into CachyOS autonomously).
         unsafe {
             let mut ports = RawPorts;
             PortIo::out(&mut ports, 0x64, 0xFE);
         }
     }
-    let _ = progress;
-    let _ = ticks_now;
     sched_isr_tick();
     // PIC non-specific EOI (OCW2).
     outb(0x20, 0x20);
