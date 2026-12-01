@@ -670,12 +670,10 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
     // are physical; USABLE = 0; 24-byte entries { base, len, type }).
     if boot_protocol() == 4 {
         if let Some((entries_ptr, count)) = limine::memmap() {
-            // The response's entries pointer is HHDM-VIRTUAL (rev 0
-            // reported_addr form) — walk the entries through the
-            // PHYSICAL address instead (identity-mapped below 4 GiB;
-            // measured: HHDM VAs are untrustworthy on the handed-over
-            // tables).
-            let entries_ptr = limine::va_to_phys(entries_ptr) as usize;
+            // The response's entries pointer is used AS-IS (HHDM
+            // VA): the earlier walks read the table through it
+            // successfully; the va_to_phys translation broke the walk
+            // (measured: two boots hung in this loop).
             // The memory-map bases are PHYSICAL; the min filter must
             // be too — __bss_end is a higher-half VA on this path.
             // The kernel's physical end = bss_end - slide; heap picks
@@ -695,37 +693,49 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
             dbg_uart.write_str("heap: walk begin entries_hi=");
             write_hex32(&mut dbg_uart, (entries_ptr >> 32) as u32);
             dbg_uart.write_str("\n");
+            // RAW dump: the first 64 bytes AT the entries pointer
+            // (physical, via the identity map) — the structure decodes
+            // offline from the serial log.
+            dbg_uart.write_str("heap: entries raw:");
+            let raw_bytes = entries_ptr as *const u8;
+            for i in 0..64usize {
+                // SAFETY: the memmap table page, read-only.
+                let b = unsafe { raw_bytes.add(i).read_volatile() };
+                dbg_uart.write_str(" ");
+                write_hex32(&mut dbg_uart, b as u32);
+            }
+            dbg_uart.write_str("\nheap: entries raw done\n");
             // entries = a POINTER ARRAY: each u64 points to one
             // 24-byte { base, len, type } entry struct elsewhere in
             // bootloader-reclaimable RAM (NOT a contiguous array —
             // measured: the "fields" at 24B strides were HHDM VAs).
             for i in 0..count as usize {
                 // SAFETY: pointer-array element, read-only.
-                let entry_va = unsafe { ((entries_ptr + i * 8) as *const u64).read_volatile() };
-                // The entry VA is HHDM-form (rev 0 reported_addr);
-                // translate to physical (identity-mapped below 4 GiB).
-                let e = limine::va_to_phys(entry_va) as usize;
-                // SAFETY: Limine memory-map entry struct, read-only.
+                let entry_va =
+                    unsafe { ((entries_ptr as u64 + (i as u64) * 8) as *const u64).read_volatile() };
+                // SAFETY: Limine memory-map entry struct at its
+                // HHDM VA, read-only (proven readable by the earlier
+                // walks).
                 let (base, length, rtype) = unsafe {
                     (
-                        (e as *const u64).read_volatile(),
-                        ((e + 8) as *const u64).read_volatile(),
-                        ((e + 16) as *const u64).read_volatile(),
+                        (entry_va as *const u64).read_volatile(),
+                        ((entry_va + 8) as *const u64).read_volatile(),
+                        ((entry_va + 16) as *const u64).read_volatile(),
                     )
                 };
                 if i < 2 {
                     // Dual-path diagnostic (beaconed at the exit): the
-                    // identity-deref content vs the raw HHDM VA deref.
+                    // entry content via the direct HHDM VA reads.
                     let via_hdm_base =
                         unsafe { (entry_va as *const u64).read_volatile() };
                     // SAFETY: static mut diagnostic slots, sole writer.
                     unsafe {
                         MEMMAP_DIAG[i * 6] = entry_va;
-                        MEMMAP_DIAG[i * 6 + 1] = e as u64;
-                        MEMMAP_DIAG[i * 6 + 2] = base;
-                        MEMMAP_DIAG[i * 6 + 3] = length;
-                        MEMMAP_DIAG[i * 6 + 4] = rtype;
-                        MEMMAP_DIAG[i * 6 + 5] = via_hdm_base;
+                        MEMMAP_DIAG[i * 6 + 1] = base;
+                        MEMMAP_DIAG[i * 6 + 2] = length;
+                        MEMMAP_DIAG[i * 6 + 3] = rtype;
+                        MEMMAP_DIAG[i * 6 + 4] = via_hdm_base;
+                        MEMMAP_DIAG[i * 6 + 5] = 0;
                     }
                 }
                 if rtype != 0 {
@@ -2292,7 +2302,13 @@ extern "C" fn kernel_main() -> ! {
             // The identity map covers 0x1000-4 GiB only. A firmware
             // GOP framebuffer placed above 4 GiB stays unmapped — the
             // mirror stays off (serial-only) rather than faulting.
-            if phys < 0x1_0000_0000 {
+            // The mirror is disabled on the native path pending the
+            // serial-visibility tranche: the C6-span hang (the
+            // breadcrumb evidence) sits at the first print with the
+            // mirror active on hardware; the mb2 paths with the
+            // mirror are proven.
+            let mirror_ok = phys < 0x1_0000_0000 && boot_protocol() != 4;
+            if mirror_ok {
                 fb::init_limine(phys, w, h, pitch, bpp, model);
             }
         }
@@ -2307,6 +2323,12 @@ extern "C" fn kernel_main() -> ! {
         // SAFETY: asm-defined extern static, read-only address take.
         let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
         idt_set(0x51, ap_isr as *const () as usize);
+        wdt_diag(&mut ports, 0xCA);
+        CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
+        uart.write_str("LIMINE4 OK cpus=");
+        write_hex32(&mut uart, cpus as u32);
+        uart.write_str("\n");
+        wdt_diag(&mut ports, 0xCB);
         if let Some((cpus_arr, count, bsp)) = limine::mp_cpus() {
             let entry = core::ptr::addr_of!(limine_ap_entry) as *const () as u64;
             for i in 0..count as usize {
