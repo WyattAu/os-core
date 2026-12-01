@@ -755,3 +755,27 @@ NEXT SESSION (the serial tranche — hardware acquisition + wiring):
    is remote and fast — this unblocks the entire SMP tranche.
 4. The iTCO no-fire (NOREBOOT/SMI) resolves in the same session:
    the serial shows the TCO writes and the SMI/timeout behavior.
+
+## 2026-11-30 (WDT result) — the TCO fired an SMI storm; NOREBOOT access is the blocker
+
+The kernel-owned WDT (armed at native boot, petted by the tick):
+the board hung pre-beacon AND never self-healed — 15+ minutes with
+no reset. Diagnosis: the arm wrote the reload count (600) to
+TCO_RLD (0x404) ✓ but the **NOREBOOT bit was never cleared** — my
+"GCS" write hit 0xf722a010, which is the *SMBus controller's MMIO
+region* (00:1f.4's BAR), not the PMC's General Control and Status
+register. With NOREBOOT set (by firmware), the TCO expiry asserts
+an SMI instead of a reset; with no kernel SMI handler, the board
+sits in an SMI storm — permanently unreachable until power-cycle.
+
+THE CORRECT NOREBOOT ACCESS (next session, needs the local PCI
+exploration on the live box): either (a) the PMC's PCR space via
+the P2SB (00:1f.1) sideband — the NOREBOOT lives in the PMC PID's
+GCS register; or (b) the ACPI PMBASE IO space NOREBOOT bit for
+older layouts — read both from CachyOS (the iTCO driver's own
+TCOBASE=0x400 discovery path is in the kernel log) and pick.
+
+MEANWHILE the proven safety net: the mb2 loop + restore-mb2.sh +
+the manual power-cycle (3× tonight). The kernel-owned WDT code is
+correct in structure (the arm at native boot, the tick pet, the
+exit gate) — only the NOREBOOT clear needs the right register.

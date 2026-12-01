@@ -2329,6 +2329,12 @@ extern "C" fn kernel_main() -> ! {
         write_hex32(&mut uart, cpus as u32);
         uart.write_str("\n");
         wdt_diag(&mut ports, 0xCB);
+        // The kernel-owned WDT: arm at native boot (the TCO count at
+        // handoff lands in WDT_DIAG[0]); the PIT pet feeds it until
+        // the exit gate clears. A hang self-heals via the hardware
+        // reset; the calibration beacon settles the time base.
+        wdt_arm(600);
+        wdt_diag(&mut ports, 0xCC);
         if let Some((cpus_arr, count, bsp)) = limine::mp_cpus() {
             let entry = core::ptr::addr_of!(limine_ap_entry) as *const () as u64;
             for i in 0..count as usize {
