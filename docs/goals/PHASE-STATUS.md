@@ -727,3 +727,31 @@ THE KERNEL-OWNED iTCO (next session, first tranche):
 5. The hang → the WDT fires → CachyOS → autonomous. The iTCO
    survives handoffs (nowayout=1 ✓ compiled-in ✓ and Limine cannot
    disarm what the kernel re-arms at boot).
+
+## 2026-12-01 — the C6-span hang persists with the fb OFF; serial console required
+
+The fourth native hang (the fb mirror disabled on native, the CA/CB
+fine breadcrumbs around the LIMINE4 print, the LVT 0x320 fix, the
+IDT 0x51 pre-publish): the board hung again pre-first-beacon and
+was power-cycled. The CMOS diag from the hang: 0xC6 (after mp) —
+the fb mirror is EXONERATED (the hang survives its disable).
+
+The visibility wall: the C6→CB span (CPU_COUNT, the LIMINE4 print,
+the IDT 0x51 publish...) hangs the board with no fault delivery
+reaching CMOS (the fault_tick CMOS breadcrumbs are in the source —
+the hung run's CMOS shows NO fault write, meaning the hang is
+either a silent lockup without a fault, or the fault delivery
+itself dies before the stub). The UDP beacons cannot see it (the
+board never reaches the beacon phase), and there is no serial
+cable to this operator PC.
+
+NEXT SESSION (the serial tranche — hardware acquisition + wiring):
+1. A null-modem/USB-serial link: the M710q's rear RS-232 port →
+   this operator PC. The kernel's COM1 output becomes remotely
+   readable (screen /tmp/ttyUSB0 or the screen session).
+2. Re-deploy the native ELF, boot native, and read the serial:
+   the exact last line before the hang = the faulting call, named.
+3. With the serial live, EVERY subsequent native debug iteration
+   is remote and fast — this unblocks the entire SMP tranche.
+4. The iTCO no-fire (NOREBOOT/SMI) resolves in the same session:
+   the serial shows the TCO writes and the SMI/timeout behavior.
