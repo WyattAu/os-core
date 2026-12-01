@@ -779,3 +779,30 @@ MEANWHILE the proven safety net: the mb2 loop + restore-mb2.sh +
 the manual power-cycle (3× tonight). The kernel-owned WDT code is
 correct in structure (the arm at native boot, the tick pet, the
 exit gate) — only the NOREBOOT clear needs the right register.
+
+## 2026-12-01 (bisect plan) — the fb mirror exonerated; the regression window bisectable
+
+The fifth native cycle (the fb mirror OFF on native, the CA/CB fine
+breadcrumbs, the LVT 0x320 fix, the IDT 0x51 pre-publish, the
+spurious enable, the stall watchdog): the board hung pre-first-
+beacon AGAIN and was power-cycled. **The fb mirror is exonerated**
+(the hang survives its disable).
+
+THE REGRESSION WINDOW (the diff between the working 20:42 build and
+the current hang), four changes:
+1. The AP-side LAPIC timer ARMED (the LVT 0x320 fix — the earlier
+   builds wrote the wrong offset 0x832, harmlessly unarming it).
+2. The spurious-vector enable (0xF0 = 0x1FF).
+3. The AP stub loads OUR IDT (the lidt) + enables the LAPIC (EAE).
+4. The stall watchdog (the ISR's progress-stale check + the 8042).
+
+THE BISECT (next session, mechanical): the working build is
+reconstructable exactly (the pointer-array era, ~9ab7a27 + the LAPIC
+spec's main.rs deltas — all in git). Rebuild the 20:42-era native,
+verify it boots + beacons on hardware, then re-apply the four
+deltas ONE AT A TIME — the boot that hangs names its change. The
+prime suspect: (1) — the APs' LAPIC timer now actually firing
+vector 0x51 (the earlier builds' writes hit a reserved register),
+delivered through the gate whose selector (0x08) may not be a
+64-bit code segment in Limine's GDT — one bisect step answers it
+and the fix is a selector change or the vector remap.
