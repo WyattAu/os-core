@@ -117,31 +117,41 @@ fn inl(port: u16) -> u32 {
 /// Arms the kernel-owned watchdog: clears the TCO NOREBOOT bit (the
 /// PMC GCS register, MMIO at the PMC base + 0x10, bit 5), programs
 /// the reload count, and enables the pet gate.
-fn wdt_arm(count: u32) {
-    // SAFETY: the PMC GCS NOREBOOT clear + the TCO reload register,
-    // both identity-mapped below 4 GiB / IO ports, CPL 0.
-    unsafe {
-        const PMC_MMIO: u64 = 0xf722_a000;
-        const GCS: u64 = PMC_MMIO + 0x10;
-        const NOREBOOT: u32 = 1 << 5;
-        let gcs = GCS as *mut u32;
-        let v = gcs.read_volatile();
-        gcs.write_volatile(v & !NOREBOOT);
+fn outw(port: u16, v: u16) {
+    // SAFETY: TCO_RLD/TCO_TMR/TCO1_CNT/SMI_EN hardware programming, CPL 0.
+    unsafe { core::arch::asm!("out dx, ax", in("dx") port, in("ax") v) };
+}
 
-        outl(0x404, count);
-        WDT_DIAG[0] = inl(0x404);
-    }
+fn inw(port: u16) -> u16 {
+    let v: u16;
+    // SAFETY: TCO register read, no side effects.
+    unsafe { core::arch::asm!("in ax, dx", out("ax") v, in("dx") port) };
+    v
+}
+
+fn wdt_arm() {
+    const TCO_RLD: u16 = 0x400; // the reload: write 0x01 to trigger
+    const TCO_TMR: u16 = 0x402; // the timeout, 0.6s*10/6 = 1.667s/tick
+    const TCO1_CNT: u16 = 0x408; // the halt bit 11
+    const SMI_EN: u16 = 0x3D0; // the ACPI base + 0x30: bit 1 = TCO_EN
+
+    // The SMI_EN's TCO_EN clear: on expiry, the hardware resets
+    // instead of raising an SMI (the v4 NOREBOOT semantics).
+    let smi = inw(SMI_EN) & !0x0002;
+    outw(SMI_EN, smi);
+    // The timer halt bit 11 clear.
+    let cnt = inw(TCO1_CNT) & 0xf7ff;
+    outw(TCO1_CNT, cnt);
+    // The timeout: 360 ticks = 600s. The reload triggers the run.
+    outw(TCO_TMR, 360);
+    outw(TCO_RLD, 0x01);
     WDT_ENABLED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// Reloads the countdown with `count` (the pet).
-fn wdt_pet(count: u32) {
-    outl(0x404, count);
-}
-
-/// Reads the current TCO count.
-fn wdt_count() -> u32 {
-    inl(0x404)
+/// Reloads the countdown (the pet): write 0x01 to TCO_RLD.
+fn wdt_pet() {
+    const TCO_RLD: u16 = 0x400;
+    outw(TCO_RLD, 0x01);
 }
 
 core::arch::global_asm!(
@@ -2333,7 +2343,7 @@ extern "C" fn kernel_main() -> ! {
         // handoff lands in WDT_DIAG[0]); the PIT pet feeds it until
         // the exit gate clears. A hang self-heals via the hardware
         // reset; the calibration beacon settles the time base.
-        wdt_arm(600);
+        wdt_arm();
         wdt_diag(&mut ports, 0xCC);
         if let Some((cpus_arr, count, bsp)) = limine::mp_cpus() {
             let entry = core::ptr::addr_of!(limine_ap_entry) as *const () as u64;
