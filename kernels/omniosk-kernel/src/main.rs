@@ -134,14 +134,30 @@ fn inw(port: u16) -> u16 {
 }
 
 fn wdt_arm() {
+    // The PMC's fixed MMIO: the GCS register at +0x10, bit 5 =
+    // NO_REBOOT. Firmware sets it; if it stays set, the TCO expiry
+    // raises an SMI instead of resetting — with no kernel SMI handler
+    // that's an SMI storm and a permanent hang (measured). Clear it.
+    // SAFETY: the PCH PMC MMIO at 0xFE000000 fixed region, CPL 0,
+    // identity-mapped below 4 GiB (base revision 0).
+    unsafe {
+        const PMC_GCS: u64 = 0xFE00_0010;
+        const NO_REBOOT: u32 = 1 << 5;
+        let gcs = PMC_GCS as *mut u32;
+        let v = (gcs as *const u32).read_volatile();
+        gcs.write_volatile(v & !NO_REBOOT);
+    }
+
     const TCO_RLD: u16 = 0x400; // the reload: write 0x01 to trigger
     const TCO_TMR: u16 = 0x402; // the timeout, 0.6s*10/6 = 1.667s/tick
     const TCO1_CNT: u16 = 0x408; // the halt bit 11
     const SMI_EN: u16 = 0x3D0; // the ACPI base + 0x30: bit 1 = TCO_EN
 
-    // The SMI_EN's TCO_EN clear: on expiry, the hardware resets
-    // instead of raising an SMI (the v4 NOREBOOT semantics).
-    let smi = inw(SMI_EN) & !0x0002;
+    // The SMI_EN's TCO_EN set (bit 1): the TCO timer counts while
+    // TCO_EN=1; on expiry the iTCO's two-stage design fires the SMI
+    // (nothing catches it), then the second timeout resets — the
+    // board self-heals into CachyOS within ~2x the timeout.
+    let smi = inw(SMI_EN) | 0x0002;
     outw(SMI_EN, smi);
     // The timer halt bit 11 clear.
     let cnt = inw(TCO1_CNT) & 0xf7ff;
