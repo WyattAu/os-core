@@ -987,6 +987,13 @@ fn outb(port: u16, v: u8) {
 /// `rdmsr` — unused now that the tick source is the PIT; kept for the
 /// LAPIC calibration follow-up (REQ-OS-008).
 #[allow(dead_code)]
+fn wrmsr(msr: u32, val: u64) {
+    let lo = val as u32;
+    let hi = (val >> 32) as u32;
+    // SAFETY: privileged instruction in the kernel's unsafe boundary.
+    unsafe { core::arch::asm!("wrmsr", in("ecx") msr, in("eax") lo, in("edx") hi) };
+}
+
 fn rdmsr(msr: u32) -> u64 {
     let (lo, hi): (u32, u32);
     // SAFETY: privileged instruction in the kernel's unsafe boundary.
@@ -2325,6 +2332,43 @@ extern "C" fn kernel_main() -> ! {
         wdt_diag(&mut ports, 0xC2);
         let cpus = limine::mp().map_or(0, |(c, _)| c as usize);
         wdt_diag(&mut ports, 0xC6);
+        // The LAPIC MMIO must be UNCACHEABLE (the Intel SDM): the
+        // base-revision-0 identity map covers 0x1000-4 GiB write-back,
+        // and write-back stores to the LAPIC registers never reach the
+        // device (the observed perap=0 with the readbacks reading the
+        // cached values). One variable MTRR: 0xFEC00000, 4 MiB, UC.
+        // SAFETY: the MTRR programming sequence per the Intel SDM
+        // (11.11.8): cache disable, E clear, program, E set, flush.
+        unsafe {
+            const MTRR_CAP: u32 = 0xFE;
+            const MTRR_PHYSBASE0: u32 = 0x200;
+            const MTRR_DEFTYPE: u32 = 0x2FF;
+            const CR0_CD: u64 = 1 << 30;
+            let vcnt = (rdmsr(MTRR_CAP) & 0xFF) as u32;
+            let mut cr0: u64;
+            core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem));
+            core::arch::asm!("mov cr0, {}", in(reg) cr0 | CR0_CD, options(nomem));
+            core::arch::asm!("wbinvd", options(nomem));
+            let def = rdmsr(MTRR_DEFTYPE);
+            wrmsr(MTRR_DEFTYPE, def & !0x800);
+            let mut used = None;
+            for n in 0..vcnt {
+                let mask = rdmsr(MTRR_PHYSBASE0 + n * 2 + 1);
+                if mask & 0x800 == 0 {
+                    used = Some(n);
+                    break;
+                }
+            }
+            if let Some(n) = used {
+                // 0xFEC00000, 4 MiB: covers the LAPIC at 0xFEE00000.
+                wrmsr(MTRR_PHYSBASE0 + n * 2, 0xFEC0_0000 | 0);
+                wrmsr(MTRR_PHYSBASE0 + n * 2 + 1, 0xFFC0_0000 | 0x800);
+            }
+            wrmsr(MTRR_DEFTYPE, def | 0x800);
+            core::arch::asm!("wbinvd", options(nomem));
+            core::arch::asm!("mov cr0, {}", in(reg) cr0 & !CR0_CD, options(nomem));
+            core::arch::asm!("invd", options(nomem));
+        }
         // SMP: publish the AP entry to every non-BSP CPU (release
         // stores to goto_address — Limine's parked-AP contract). The
         // APs jump to limine_ap_entry and bump AP_ALIVE. The AP-side
