@@ -23,3 +23,4 @@ kernels/omniosk-kernel/tests/nvme.img
 kernels/omniosk-kernel/target/
 kernels/omniosk-kernel/tests/*.img
 kernels/omniosk-kernel/target-native/
+kernels/omniosk-kernel/target-native/
