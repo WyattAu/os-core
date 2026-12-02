@@ -100,6 +100,10 @@ pub static mut WDT_DIAG: [u32; 4] = [0; 4];
 fn wdt_diag(ports: &mut RawPorts, v: u8) {
     MAIN_LOOP_PROGRESS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     cmos::write_diag(ports, v);
+    // The boot black-box: the same byte into the trace ring (readable
+    // from CachyOS via /dev/port after any reset — the remote-visible
+    // boot trace without a serial console).
+    cmos::trace_byte(v, ports);
 }
 
 fn outl(port: u16, v: u32) {

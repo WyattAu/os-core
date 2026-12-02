@@ -192,3 +192,27 @@ pub fn clear_markers(ports: &mut impl PortIo) {
     cmos_write_byte(MARKER_STAGE_OFF, 0, ports);
     CMOS_LOCK.store(false, Ordering::Relaxed);
 }
+
+
+/// The boot black-box: the ring trace in the extended CMOS 0x90-0xFB,
+/// the write cursor at 0x8E-0x8F. Survives resets; readable from the
+/// running OS via /dev/port at 0x90. The AP-side faults write it too.
+static TRACE_CUR: core::sync::atomic::AtomicU16 =
+    core::sync::atomic::AtomicU16::new(0x90);
+
+const TRACE_BASE: u8 = 0x90;
+const TRACE_END: u8 = 0xFB;
+
+/// Appends one byte to the boot trace ring. Overwrites from 0xFB.
+pub fn trace_byte(v: u8, ports: &mut impl PortIo) {
+    let off16 = TRACE_CUR.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let off = if off16 >= TRACE_END as u16 { TRACE_BASE } else { off16 as u8 };
+    // SAFETY: the CMOS NVRAM write, the standard index/data ports.
+    unsafe {
+        cmos_write_byte(off, v, ports);
+    }
+    // SAFETY: the cursor write, the CMOS NVRAM.
+    unsafe {
+        cmos_write_byte(0x8E, off.wrapping_add(1) & 0xFF, ports);
+    }
+}
