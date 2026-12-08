@@ -26,7 +26,7 @@
       "url": "https://os-core.wyattau.com/",
       "codeRepository": "https://github.com/WyattAu/os-core",
       "programmingLanguage": "Rust",
-      "keywords": "rust, crates.io, omni-block, omni-cap, omni-heap, omni-ring, omni-sbe, omni-task",
+      "keywords": "rust, crates.io, omni-block, omni-cap, omni-heap, omni-io, omni-ring, omni-sbe, omni-task",
       "publisher": {
         "@type": "Organization",
         "name": "WyattAu",
@@ -41,7 +41,7 @@
           "name": "What is os-core?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "os-core is a WyattAu estate repository: Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). It publishes 6 Rust crates on crates.io."
+            "text": "os-core is a WyattAu estate repository: Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). It publishes 7 Rust crates on crates.io."
           }
         },
         {
@@ -150,18 +150,19 @@ footer nav a{color:var(--accent);text-decoration:none;margin-right:1.2rem}
 <h1>os-core<span class="badge">support</span></h1>
 <p class="lead"><strong>os-core</strong> is a published Rust crate family: block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006).</p>
 <div class="meta-row">
-<span><strong>6</strong> crates</span>
+<span><strong>7</strong> crates</span>
 <span>language: <strong>Rust</strong></span>
 <span>latest: <strong>0.2.0</strong></span>
 </div>
 </div>
 <h2>What is os-core?</h2>
-<p>os-core is a WyattAu estate repository that publishes 6 Rust crates (omni-block, omni-cap, omni-heap, omni-ring, omni-sbe, omni-task). Status in the estate registry: support. Every release ships API documentation on docs.rs; source and issues live on GitHub.</p>
+<p>os-core is a WyattAu estate repository that publishes 7 Rust crates (omni-block, omni-cap, omni-heap, omni-io, omni-ring, omni-sbe, and more). Status in the estate registry: support. Every release ships API documentation on docs.rs; source and issues live on GitHub.</p>
 <h2>Which crates are in os-core?</h2>
 <table><thead><tr><th>crate</th><th>version</th><th>description</th></tr></thead><tbody>
 <tr><td><a href='https://docs.rs/omni-block'>omni-block</a></td><td><code>0.1.0</code></td><td>Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006).</td></tr>
 <tr><td><a href='https://docs.rs/omni-cap'>omni-cap</a></td><td><code>0.1.0</code></td><td>64-byte cache-line-aligned hardware capability token (REQ-OS-002).</td></tr>
 <tr><td><a href='https://docs.rs/omni-heap'>omni-heap</a></td><td><code>0.1.0</code></td><td>Deterministic fixed-page allocator for the omniosk microcore: bitmap-backed, no_std, panic-free (REQ-OS-007).</td></tr>
+<tr><td><a href='https://docs.rs/omni-io'>omni-io</a></td><td><code>0.1.0</code></td><td>Linux io_uring seam over raw syscalls — the K2 doorbell I/O surface (REQ-OS-004 follow-up).</td></tr>
 <tr><td><a href='https://docs.rs/omni-ring'>omni-ring</a></td><td><code>0.2.0</code></td><td>Wait-free bounded SPSC descriptor ring and lock-free bounded MPMC ring (REQ-OS-001).</td></tr>
 <tr><td><a href='https://docs.rs/omni-sbe'>omni-sbe</a></td><td><code>0.1.1</code></td><td>Zero-copy SBE (Simple Binary Encoding) frame decoder for market-data ingestion — no alloc, no panics, no unsafe (pillar 208 CPU-fallback baseline).</td></tr>
 <tr><td><a href='https://docs.rs/omni-task'>omni-task</a></td><td><code>0.1.0</code></td><td>Deterministic cooperative task slots for the omniosk microcore: round-robin tick dispatch, no_std, panic-free (REQ-OS-008).</td></tr>
@@ -171,12 +172,13 @@ footer nav a{color:var(--accent);text-decoration:none;margin-right:1.2rem}
 <pre><code>cargo add omni-block
 cargo add omni-cap
 cargo add omni-heap
+cargo add omni-io
 cargo add omni-ring
 cargo add omni-sbe
 cargo add omni-task</code></pre>
 <p>API documentation for every release is published on <a href="https://docs.rs/omni-block">docs.rs</a>.</p>
 <h2>Frequently asked questions</h2>
-<details><summary>What is os-core?</summary><p>os-core is a WyattAu estate repository: Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). It publishes 6 Rust crates on crates.io.</p></details>
+<details><summary>What is os-core?</summary><p>os-core is a WyattAu estate repository: Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). It publishes 7 Rust crates on crates.io.</p></details>
 <details><summary>How do I install omni-block?</summary><p>Run cargo add omni-block in your project, or see the crates.io page for version pins. API documentation is on docs.rs.</p></details>
 <details><summary>Who maintains it?</summary><p>WyattAu maintains it under the estate engineering contract (https://engineering-standards.wyattau.com/), with CI gates on every change.</p></details>
 <details><summary>Is it free to use?</summary><p>Yes: the source is public on GitHub under the repository's license, and the crates are free to use, subject to that license.</p></details>
