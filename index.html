@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<!-- wyattau-crate-site v2 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>os-core | WyattAu</title>
+<meta name="description" content="os-core is Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). Free">
+<link rel="canonical" href="https://os-core.wyattau.com/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="os-core | WyattAu">
+<meta property="og:description" content="os-core is Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). Free">
+<meta property="og:url" content="https://os-core.wyattau.com/">
+<meta property="og:site_name" content="WyattAu Estate">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="os-core | WyattAu">
+<meta name="twitter:description" content="os-core is Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). Free">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareSourceCode",
+      "name": "os-core",
+      "description": "Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006)",
+      "url": "https://os-core.wyattau.com/",
+      "codeRepository": "https://github.com/WyattAu/os-core",
+      "programmingLanguage": "Rust",
+      "keywords": "rust, crates.io, omni-block, omni-cap, omni-heap, omni-ring, omni-sbe, omni-task",
+      "publisher": {
+        "@type": "Organization",
+        "name": "WyattAu",
+        "url": "https://wyattsnotes.wyattau.com/"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is os-core?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "os-core is a WyattAu estate repository: Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). It publishes 6 Rust crates on crates.io."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I install omni-block?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Run cargo add omni-block in your project, or see the crates.io page for version pins. API documentation is on docs.rs."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Who maintains it?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "WyattAu maintains it under the estate engineering contract (https://engineering-standards.wyattau.com/), with CI gates on every change."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is it free to use?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes: the source is public on GitHub under the repository's license, and the crates are free to use, subject to that license."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+/* Appearance system: estate brand accent on Janus 50-900 palette scales
+   (brand.toml: slate surfaces, 0.375rem radius, Inter sans). WCAG AA checked. */
+:root{--bg:#0f172a;--surface:#1e293b;--surface2:#243044;--fg:#f1f5f9;--muted:#94a3b8;--accent:#ff8c4a;--accent-deep:#ff6b35;--accent-soft:rgba(255,140,74,.12);--border:#334155;--ok:#2ecc71;--radius-s:.375rem;--radius-m:.75rem}
+@media (prefers-color-scheme: light){:root{--bg:#f8fafc;--surface:#ffffff;--surface2:#f1f5f9;--fg:#0f172a;--muted:#64748b;--accent:#b45309;--accent-deep:#d97706;--accent-soft:rgba(217,119,6,.09);--border:#e2e8f0;--ok:#1a9850}}
+*{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{font-family:"Inter Variable",Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);line-height:1.65}
+main{max-width:54rem;margin:0 auto;padding:2.5rem 1.5rem 3rem}
+.estate{font-size:.85rem;color:var(--muted);margin-bottom:2.25rem}
+.estate a{color:var(--accent);text-decoration:none}
+.hero{background:linear-gradient(135deg,var(--accent-soft),transparent 60%);border:1px solid var(--border);border-radius:var(--radius-m);padding:2rem;margin-bottom:2rem}
+h1{font-size:2.3rem;letter-spacing:-.02em;line-height:1.15;margin-bottom:.4rem}
+h1 .badge{display:inline-block;font-size:.7rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:.2rem .65rem;border-radius:var(--radius-s);background:var(--accent-soft);color:var(--accent);vertical-align:.35rem;margin-left:.6rem}
+.lead{font-size:1.15rem;color:var(--muted);max-width:44rem}
+.lead strong{color:var(--fg)}
+h2{font-size:1.35rem;margin-top:2.25rem;margin-bottom:.75rem;letter-spacing:-.01em}
+p{margin-bottom:.75rem;max-width:44rem}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.95rem}
+th{text-align:left;color:var(--muted);font-weight:600;padding:.55rem .75rem;border-bottom:2px solid var(--border)}
+td{padding:.55rem .75rem;border-bottom:1px solid var(--border);vertical-align:top}
+td a{color:var(--accent);text-decoration:none}
+td a:hover{text-decoration:underline}
+code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:.85em;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-s);padding:.1rem .4rem}
+pre{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-m);padding:1rem 1.25rem;overflow-x:auto;margin:.75rem 0 1rem}
+pre code{background:none;border:none;padding:0;color:var(--accent)}
+details{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-m);padding:.85rem 1.1rem;margin-bottom:.6rem}
+summary{cursor:pointer;font-weight:600}
+details[open] summary{margin-bottom:.5rem}
+.meta-row{display:flex;gap:1.5rem;flex-wrap:wrap;margin-top:1rem;font-size:.88rem;color:var(--muted)}
+.meta-row span strong{color:var(--fg)}
+footer{border-top:1px solid var(--border);margin-top:3rem;padding-top:1.5rem;font-size:.9rem;color:var(--muted)}
+footer nav a{color:var(--accent);text-decoration:none;margin-right:1.2rem}
+.llms{margin-top:.9rem;font-size:.85rem}
+.llms a{color:var(--accent)}
+.updated{color:var(--muted);font-size:.8rem;margin-top:1rem}
+@media (prefers-color-scheme: light){:root{--bg:#fbfafc;--surface:#ffffff;--surface2:#f4f2f7;--fg:#1c1b22;--muted:#5f5c70;--accent:#e05a2b;--accent-soft:rgba(224,90,43,.09);--border:#e2e0ea;--ok:#1a9850}}
+*{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);line-height:1.65}
+main{max-width:54rem;margin:0 auto;padding:2.5rem 1.5rem 3rem}
+.estate{font-size:.85rem;color:var(--muted);margin-bottom:2.25rem}
+.estate a{color:var(--accent);text-decoration:none}
+.hero{background:linear-gradient(135deg,var(--accent-soft),transparent 60%);border:1px solid var(--border);border-radius:14px;padding:2rem;margin-bottom:2rem}
+h1{font-size:2.3rem;letter-spacing:-.02em;line-height:1.15;margin-bottom:.4rem}
+h1 .badge{display:inline-block;font-size:.7rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:.2rem .65rem;border-radius:999px;background:var(--accent-soft);color:var(--accent);vertical-align:.35rem;margin-left:.6rem}
+.lead{font-size:1.15rem;color:var(--muted);max-width:44rem}
+.lead strong{color:var(--fg)}
+h2{font-size:1.35rem;margin-top:2.25rem;margin-bottom:.75rem;letter-spacing:-.01em}
+p{margin-bottom:.75rem;max-width:44rem}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.95rem}
+th{text-align:left;color:var(--muted);font-weight:600;padding:.55rem .75rem;border-bottom:2px solid var(--border)}
+td{padding:.55rem .75rem;border-bottom:1px solid var(--border);vertical-align:top}
+td a{color:var(--accent);text-decoration:none}
+td a:hover{text-decoration:underline}
+code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:.85em;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:.1rem .4rem}
+pre{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:1rem 1.25rem;overflow-x:auto;margin:.75rem 0 1rem}
+pre code{background:none;border:none;padding:0;color:var(--accent)}
+details{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:.85rem 1.1rem;margin-bottom:.6rem}
+summary{cursor:pointer;font-weight:600}
+details[open] summary{margin-bottom:.5rem}
+.meta-row{display:flex;gap:1.5rem;flex-wrap:wrap;margin-top:1rem;font-size:.88rem;color:var(--muted)}
+.meta-row span strong{color:var(--fg)}
+footer{border-top:1px solid var(--border);margin-top:3rem;padding-top:1.5rem;font-size:.9rem;color:var(--muted)}
+footer nav a{color:var(--accent);text-decoration:none;margin-right:1.2rem}
+.llms{margin-top:.9rem;font-size:.85rem}
+.llms a{color:var(--accent)}
+.updated{color:var(--muted);font-size:.8rem;margin-top:1rem}
+</style>
+</head>
+<body>
+<main>
+<p class="estate">Part of the <a href="https://wyattsnotes.wyattau.com/">WyattAu estate</a> &middot; <a href="https://engineering-standards.wyattau.com/">engineering contract</a></p>
+<div class="hero">
+<h1>os-core<span class="badge">support</span></h1>
+<p class="lead"><strong>os-core</strong> is a published Rust crate family: block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006).</p>
+<div class="meta-row">
+<span><strong>6</strong> crates</span>
+<span>language: <strong>Rust</strong></span>
+<span>latest: <strong>0.2.0</strong></span>
+</div>
+</div>
+<h2>What is os-core?</h2>
+<p>os-core is a WyattAu estate repository that publishes 6 Rust crates (omni-block, omni-cap, omni-heap, omni-ring, omni-sbe, omni-task). Status in the estate registry: support. Every release ships API documentation on docs.rs; source and issues live on GitHub.</p>
+<h2>Which crates are in os-core?</h2>
+<table><thead><tr><th>crate</th><th>version</th><th>description</th></tr></thead><tbody>
+<tr><td><a href='https://docs.rs/omni-block'>omni-block</a></td><td><code>0.1.0</code></td><td>Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006).</td></tr>
+<tr><td><a href='https://docs.rs/omni-cap'>omni-cap</a></td><td><code>0.1.0</code></td><td>64-byte cache-line-aligned hardware capability token (REQ-OS-002).</td></tr>
+<tr><td><a href='https://docs.rs/omni-heap'>omni-heap</a></td><td><code>0.1.0</code></td><td>Deterministic fixed-page allocator for the omniosk microcore: bitmap-backed, no_std, panic-free (REQ-OS-007).</td></tr>
+<tr><td><a href='https://docs.rs/omni-ring'>omni-ring</a></td><td><code>0.2.0</code></td><td>Wait-free bounded SPSC descriptor ring and lock-free bounded MPMC ring (REQ-OS-001).</td></tr>
+<tr><td><a href='https://docs.rs/omni-sbe'>omni-sbe</a></td><td><code>0.1.1</code></td><td>Zero-copy SBE (Simple Binary Encoding) frame decoder for market-data ingestion — no alloc, no panics, no unsafe (pillar 208 CPU-fallback baseline).</td></tr>
+<tr><td><a href='https://docs.rs/omni-task'>omni-task</a></td><td><code>0.1.0</code></td><td>Deterministic cooperative task slots for the omniosk microcore: round-robin tick dispatch, no_std, panic-free (REQ-OS-008).</td></tr>
+</tbody></table>
+<h2>How do I install omni-block?</h2>
+<p>Add the crate with cargo:</p>
+<pre><code>cargo add omni-block
+cargo add omni-cap
+cargo add omni-heap
+cargo add omni-ring
+cargo add omni-sbe
+cargo add omni-task</code></pre>
+<p>API documentation for every release is published on <a href="https://docs.rs/omni-block">docs.rs</a>.</p>
+<h2>Frequently asked questions</h2>
+<details><summary>What is os-core?</summary><p>os-core is a WyattAu estate repository: Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006). It publishes 6 Rust crates on crates.io.</p></details>
+<details><summary>How do I install omni-block?</summary><p>Run cargo add omni-block in your project, or see the crates.io page for version pins. API documentation is on docs.rs.</p></details>
+<details><summary>Who maintains it?</summary><p>WyattAu maintains it under the estate engineering contract (https://engineering-standards.wyattau.com/), with CI gates on every change.</p></details>
+<details><summary>Is it free to use?</summary><p>Yes: the source is public on GitHub under the repository's license, and the crates are free to use, subject to that license.</p></details>
+<footer>
+<nav>
+<a href="https://github.com/WyattAu/os-core">source</a>
+<a href="https://wyattsnotes.wyattau.com/">Wyatt's Notes</a>
+<a href="https://tools.wyattau.com/">estate tools</a>
+<a href="https://engineering-standards.wyattau.com/">standards</a>
+</nav>
+<p class="llms">Machine-readable index: <a href="/llms.txt">/llms.txt</a></p>
+<p class="updated">Maintained by WyattAu. Page generated 2026-12-08; facts verified against crates.io on that date.</p>
+</footer>
+</main>
+</body>
+</html>

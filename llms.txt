@@ -1,0 +1,19 @@
+# os-core
+
+> Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006).. Part of the WyattAu estate: https://wyattsnotes.wyattau.com
+
+## Crates
+
+- [omni-block](https://docs.rs/omni-block): v0.1.0, Block-device seam for the omniosk microcore: BlockRam model device and the write/read-back smoke contract, no_std, panic-free (REQ-OS-006).
+- [omni-cap](https://docs.rs/omni-cap): v0.1.0, 64-byte cache-line-aligned hardware capability token (REQ-OS-002).
+- [omni-heap](https://docs.rs/omni-heap): v0.1.0, Deterministic fixed-page allocator for the omniosk microcore: bitmap-backed, no_std, panic-free (REQ-OS-007).
+- [omni-ring](https://docs.rs/omni-ring): v0.2.0, Wait-free bounded SPSC descriptor ring and lock-free bounded MPMC ring (REQ-OS-001).
+- [omni-sbe](https://docs.rs/omni-sbe): v0.1.1, Zero-copy SBE (Simple Binary Encoding) frame decoder for market-data ingestion — no alloc, no panics, no unsafe (pillar 208 CPU-fallback baseline).
+- [omni-task](https://docs.rs/omni-task): v0.1.0, Deterministic cooperative task slots for the omniosk microcore: round-robin tick dispatch, no_std, panic-free (REQ-OS-008).
+
+## Docs
+
+- [os-core site](https://os-core.wyattau.com/)
+- [Source](https://github.com/WyattAu/os-core)
+- [Wyatt's Notes hub](https://wyattsnotes.wyattau.com/)
+- [Estate tools](https://tools.wyattau.com/)
