@@ -23,3 +23,4 @@
 
 - [bizkit](https://bizkit.wyattau.com/): same estate area, Business-trend crawler: SEC EDGAR M&A and funding signals, scored into an invest
 - [trendkit](https://trendkit.wyattau.com/): same estate area, Dev-trend crawler: GitHub / crates.io / Hacker News snapshots, velocity scoring,
+<!-- build 2026-12-09 refresh: area-links deployment -->
