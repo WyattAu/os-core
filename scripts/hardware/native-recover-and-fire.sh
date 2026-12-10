@@ -59,11 +59,14 @@ sha=$(sha256sum "$ELF" | cut -c1-16)
 echo "deploying native ELF $sha"
 scp -q -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=no "$ELF" "$HOST:/tmp/omniosk-native.elf" || { echo "scp FAILED"; exit 1; }
 ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no "$HOST" 'bash -s' <<'EOF' 2>&1 | head -8
+[ -f /boot/limine.conf.mb2.bak ] || sudo -n cp /boot/limine.conf /boot/limine.conf.mb2.bak 2>/dev/null
+# the 2026-12-10 finding: the board lost limine.conf entirely ("config
+# file not found" at boot) — recreate it if absent so the fire lands
+[ -f /boot/limine.conf ] || printf 'serial: yes\ntimeout: 5\ndefault_entry: 1\n\n/OMNIOSK\n  comment: omniosk-kernel native smoke (boot_kind 4)\n  protocol: limine\n  path: boot():/omniosk.elf\n' | sudo -n tee /boot/limine.conf >/dev/null
 sudo -n cp /tmp/omniosk-native.elf /boot/omniosk.elf && sudo -n rm -f /tmp/omniosk-native.elf
 sudo -n sync /boot
-[ -f /boot/limine.conf.mb2.bak ] || sudo -n cp /boot/limine.conf /boot/limine.conf.mb2.bak
 sudo -n sed -i 's/^protocol:.*/protocol: limine/' /boot/limine.conf
-sudo -n grep "protocol:" /boot/limine.conf
+sudo -n grep -A2 "OMNIOSK" /boot/limine.conf | head -3
 sudo -n sha256sum /boot/omniosk.elf | cut -c1-16
 sudo -n bash -c 'pkill -f feed-md-pub 2>/dev/null; nohup python3 /home/wyatt/feed-md-pub.py >/dev/null 2>&1 &' 2>/dev/null || echo "feed restart skipped"
 sudo -n /usr/local/bin/omniosk-wdt-arm 600 2>/dev/null | head -1 || echo "wdt arm skipped"
