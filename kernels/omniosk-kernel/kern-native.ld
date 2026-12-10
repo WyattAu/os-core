@@ -2,12 +2,13 @@
    artifact. Higher-half linked (slide 0 — Limine's "non-relocatable
    executables must already request higher-half" clause); base revision 0
    gives the 0x1000-4GiB identity map, so every physical address in the
-   kernel keeps working unchanged. The mb2/PVH entry stays in the image
-   but is never entered: the Entry Point request aims at the long-mode
-   stub (limine_entry64). The .limine_reqs section carries the request
+   kernel keeps working unchanged. The kernel_main symbol (no_mangle,
+   ELF entry) IS the native entry: the BSP runs kernel_main directly;
+   the parked APs enter limine_ap_entry (the stub) via the MP
+   contract's goto_address publication. The .limine_reqs section carries the request
    frames (base revision, entry point, framebuffer, memory map, RSDP,
    MP, HHDM, executable address). */
-ENTRY(limine_entry64)
+ENTRY(kernel_main)
 
 SECTIONS
 {
