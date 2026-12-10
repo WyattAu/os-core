@@ -30,6 +30,9 @@ echo "-- ttyS:"; ls /dev/ttyS* 2>/dev/null | tr '\n' ' '; echo
 sudo -n dmesg | grep -iE "ttyS[0-9]" | head -3
 echo "-- omniosk units (re-arm race check):"
 systemctl list-units --all --no-pager 2>/dev/null | grep -i omniosk | head -3
+# break the stuck-boot-entry race: clear any OMNIOSK default/oneshot
+sudo -n bootctl set-default '' 2>/dev/null && echo "boot default cleared"
+sudo -n bootctl list --no-pager 2>/dev/null | grep -E "entry|title" | head -4
 EOF
 
 # --- 2. serial chain proof: marker out of each ttyS port from Linux
