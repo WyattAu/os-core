@@ -806,3 +806,33 @@ vector 0x51 (the earlier builds' writes hit a reserved register),
 delivered through the gate whose selector (0x08) may not be a
 64-bit code segment in Limine's GDT — one bisect step answers it
 and the fix is a selector change or the vector remap.
+
+## 2026-12-10 — the BSP-parking bug named by the silent serial; the HFT tranches became ADRs
+
+The serial chain (FTDI FT232R + F/F null modem) captured the native
+attempt: 4 noise bytes, total silence. That silence, crossed with the
+QEMU-native log (LIMINE4 + heap prints ARE serial writes), named the
+bug: `ENTRY(limine_entry64)` in `kern-native.ld` pointed the ELF
+entry at the **AP parking stub** — the BSP entered the stub, parked
+in `hlt`, and never ran `kernel_main`. Fixed: `ENTRY(kernel_main)`
+(the BSP enters main directly; the parked APs still enter
+`limine_ap_entry` via the MP contract's `goto_address`). QEMU native
+gate **green** after the fix; artifact `43fbda9c6d62ed17`.
+
+Instruments now unattended: `udp_collect.py` runs persistently;
+`native-recover-and-fire.sh` (committed) does the whole cycle after a
+power-cycle — CMOS breadcrumbs on landing, a **chain proof** (a
+marker sent from Linux out of every ttyS port — distinguishes a
+broken cable from kernel silence in one step), native deploy +
+`protocol: limine` + feed restart + WDT arm + fire, then a 12-minute
+serial/beacon/return monitor.
+
+The HFT-lens tranches are now ADRs: 0024 (production NIC — i210
+first, HW timestamps required; I219-V has no PTP stamps), 0025
+(order entry — FIX/OUCH behind one gateway seam, risk gates before
+the wire), 0026 (PTP — 1588 from the i210 PHC; forbidden before 0024
+hardware lands).
+
+Next: the fired native cycle's serial/beacon evidence closes the
+pre-beacon hang; the AP gate-selector suspect above folds into the
+same serial session (one bisect step answers it).
