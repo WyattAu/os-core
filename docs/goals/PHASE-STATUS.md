@@ -836,3 +836,44 @@ hardware lands).
 Next: the fired native cycle's serial/beacon evidence closes the
 pre-beacon hang; the AP gate-selector suspect above folds into the
 same serial session (one bisect step answers it).
+
+## 2026-12-10 II — THE PRE-BEACON HANG IS NAMED: wdt_arm froze on the undecoded PMC
+
+The fixed-ELF native run (ENTRY(kernel_main)) reached `LIMINE4 OK
+cpus=00000004` LIVE ON THE SERIAL WIRE (the chain's first real boot
+log), then went silent. The CMOS needle read the answer on landing:
+last diag **0xCB** — the hang is inside `wdt_arm()`, between 0xCB and
+0xCC. The hanging instruction: the volatile read at **0xFE000010**
+(the PMC GCS). Measured on CachyOS: PMC (00:1f.2) command register =
+**0x0000** — memory decode OFF — so PWRM (cfg @0x48 = 0xFE000000) is
+configured but NOT responding; touching it froze the bus. QEMU always
+decoded it; real firmware doesn't until MSE is set.
+
+Two more bugs fell out of the same measurement:
+
+1. **The WDT never armed on ANY previous run**: SMI_EN was hardcoded
+   0x3D0 — the CGA register range. The real ACPI PMBASE (PMC cfg
+   @0x40) = **0x1800** → SMI_EN = 0x1830. TCOBASE measured at the
+   SMBus (00:1f.4 @0x50) = **0x400** — the TCO port constants were
+   right by luck; they are now decoded from config like everything
+   else.
+2. **The AP stub's wild write**: `[r15+0xF0] = 0x1FF` executed BEFORE
+   r15 was loaded with the LAPIC base — a write through Limine's
+   leftover r15 (benign in QEMU where r15 starts 0; a #PF/MMIO wedge
+   on silicon). The MSR read now runs first. (The 0x51 gate selector
+   0x28 is CORRECT — Limine's own GDT has CS 0x28 / DS 0x30 per the
+   protocol spec; the ledger's bisect suspect is retired.)
+
+`wdt_arm()` is now fully measured: decode ACPI/TCO/PWRM from config
+space, enable the PMC's MSE, gate the GCS clear on a decoded PWRM
+(0xCD = landed, 0xCE = skipped), arm at the decoded bases. Self-heal
+link #2 closed: `omniosk-restore-boot.service` (enabled) restores
+`default_entry: CachyOS/linux-cachyos` at every CachyOS boot — the
+fire flips it to OMNIOSK, and a WDT/reset cycle now returns to
+CachyOS and restores, no button.
+
+Also this session: the serial chain (FTDI + F/F null modem) is proven
+end-to-end (CHAINTEST marker + the live boot log); the ESP FAT was
+corrupt (limine.conf read I/O-error — Limine's "config file not
+found"), repaired with fsck + restored from on-disk backups; the
+UDP/beacon + serial collectors run unattended.

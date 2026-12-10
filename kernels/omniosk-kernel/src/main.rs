@@ -133,38 +133,64 @@ fn inw(port: u16) -> u16 {
     v
 }
 
-fn wdt_arm() {
-    // The PMC's fixed MMIO: the GCS register at +0x10, bit 5 =
-    // NO_REBOOT. Firmware sets it; if it stays set, the TCO expiry
-    // raises an SMI instead of resetting — with no kernel SMI handler
-    // that's an SMI storm and a permanent hang (measured). Clear it.
-    // SAFETY: the PCH PMC MMIO at 0xFE000000 fixed region, CPL 0,
-    // identity-mapped below 4 GiB (base revision 0).
-    unsafe {
-        const PMC_GCS: u64 = 0xFE00_0010;
-        const NO_REBOOT: u32 = 1 << 5;
-        let gcs = PMC_GCS as *mut u32;
-        let v = (gcs as *const u32).read_volatile();
-        gcs.write_volatile(v & !NO_REBOOT);
+fn wdt_arm(ports: &mut RawPorts) {
+    // MEASURED 2026-12-10 (M710q, Kaby Lake 200-series PCH):
+    // - the direct GCS read at PMC+0x10 HARD-HANGS the machine when
+    //   the PMC's memory decode is off: 00:1f.2 command measured
+    //   0x0000, and the freeze was caught by the CMOS needle (last
+    //   diag 0xCB inside this function — serial silent, no reset).
+    // - ACPI PMBASE: PMC (00:1f.2) cfg @0x40 & 0xFFC0 = 0x1800 (the
+    //   old hardcoded 0x3D0 SMI_EN was the CGA register range — the
+    //   TCO_EN write landed in the VGA controller; the WDT never
+    //   actually armed on any previous run).
+    // - TCOBASE: SMBus (00:1f.4) cfg @0x50 & 0xFFE0 = 0x400 (the old
+    //   hardcoded ports were right by luck; decode them anyway).
+    // - PWRM: PMC cfg @0x48 = 0xFE000000, gated by command.MSE.
+    // Order: decode every base from config space (always safe),
+    // enable the PMC's memory decode, THEN touch GCS. Absent bases
+    // skip the clear and beacon it — never touch an undecoded MMIO.
+    const CF8: u32 = 0xCF8;
+    const CFC: u32 = 0xCFC;
+    let cfg32 = |f: u32, off: u32| -> u32 {
+        ports.out32(CF8, 0x8000_0000 | (31 << 11) | (f << 8) | (off & 0xFC));
+        ports.in32(CFC)
+    };
+    let acpi = (cfg32(2, 0x40) & 0xFFC0) as u16; // PMC @0x40
+    let tco = (cfg32(4, 0x50) & 0xFFE0) as u16;  // SMBus @0x50
+    let pwrm = cfg32(2, 0x48);                   // PMC @0x48
+    wdt_diag(ports, 0xCB);
+
+    // The NO_REBOOT clear, gated on a decoded PWRM + memory enable.
+    if pwrm != 0 && pwrm < 0xF000_0000 {
+        let cmd_addr = 0x8000_0000 | (31 << 11) | (2 << 8) | 0x04;
+        ports.out32(CF8, cmd_addr);
+        let cmd = ports.in32(CFC);
+        if cmd & 0x2 == 0 {
+            ports.out32(CF8, cmd_addr);
+            ports.out32(CFC, cmd | 0x2); // memory space enable
+        }
+        unsafe {
+            const NO_REBOOT: u32 = 1 << 5;
+            let gcs = (pwrm + 0x10) as *mut u32;
+            let v = (gcs as *const u32).read_volatile();
+            gcs.write_volatile(v & !NO_REBOOT);
+        }
+        wdt_diag(ports, 0xCD); // the clear landed
+    } else {
+        wdt_diag(ports, 0xCE); // skipped: PWRM absent — no self-heal
     }
 
-    const TCO_RLD: u16 = 0x400; // the reload: write 0x01 to trigger
-    const TCO_TMR: u16 = 0x402; // the timeout, 0.6s*10/6 = 1.667s/tick
-    const TCO1_CNT: u16 = 0x408; // the halt bit 11
-    const SMI_EN: u16 = 0x3D0; // the ACPI base + 0x30: bit 1 = TCO_EN
-
-    // The SMI_EN's TCO_EN set (bit 1): the TCO timer counts while
-    // TCO_EN=1; on expiry the iTCO's two-stage design fires the SMI
-    // (nothing catches it), then the second timeout resets — the
-    // board self-heals into CachyOS within ~2x the timeout.
-    let smi = inw(SMI_EN) | 0x0002;
-    outw(SMI_EN, smi);
-    // The timer halt bit 11 clear.
-    let cnt = inw(TCO1_CNT) & 0xf7ff;
-    outw(TCO1_CNT, cnt);
-    // The timeout: 360 ticks = 600s. The reload triggers the run.
-    outw(TCO_TMR, 360);
-    outw(TCO_RLD, 0x01);
+    // The timer arm at the DECODED bases (the port part measured safe).
+    let smi_en = acpi + 0x30; // TCO_EN = bit 1
+    let tco_rld = tco;        // write 0x01 to trigger the reload
+    let tco_tmr = tco + 2;    // the timeout, 1.667s/tick
+    let tco_cnt = tco + 8;    // the halt bit 11
+    let smi = inw(smi_en) | 0x0002;
+    outw(smi_en, smi);
+    let cnt = inw(tco_cnt) & 0xf7ff;
+    outw(tco_cnt, cnt);
+    outw(tco_tmr, 360);
+    outw(tco_rld, 0x01);
     WDT_ENABLED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
@@ -210,9 +236,12 @@ core::arch::global_asm!(
     /* The software enable: the spurious-vector register (0xF0) bit 8
        — without it the LAPIC is soft-disabled and the timer never
        counts (the readback proves: the count register holds the
-       written value, unmodified). Vector 0xFF + enable = 0x1FF. */
-    "    mov dword ptr [r15 + 0xF0], 0x1FF",
-    "    lidt [rip + IDT_DESC]",
+       written value, unmodified). Vector 0xFF + enable = 0x1FF.
+       ORDERING FIX (measured 2026-12-10): r15 must hold the LAPIC
+       base BEFORE any [r15+...] access — the original order wrote
+       [r15+0xF0] through Limine's leftover r15 (a wild write: benign
+       in QEMU where r15 starts 0, a #PF/MMIO wedge on real silicon).
+       The MSR read now runs FIRST. */
     "    mov ecx, 0x1B",
     "    rdmsr",
     "    shl rdx, 32",
@@ -220,6 +249,8 @@ core::arch::global_asm!(
     "    movabs r8, 0xfffff000",
     "    and rax, r8",
     "    mov r15, rax",
+    "    lidt [rip + IDT_DESC]",
+    "    mov dword ptr [r15 + 0xF0], 0x1FF",
     "    mov dword ptr [r15 + 0x320], 0x51",
     "    mov dword ptr [r15 + 0x3E0], 0x3",
     "    mov dword ptr [r15 + 0x380], 0x40000",
@@ -2407,7 +2438,7 @@ extern "C" fn kernel_main() -> ! {
         // handoff lands in WDT_DIAG[0]); the PIT pet feeds it until
         // the exit gate clears. A hang self-heals via the hardware
         // reset; the calibration beacon settles the time base.
-        wdt_arm();
+        wdt_arm(&mut ports);
         wdt_diag(&mut ports, 0xCC);
         if let Some((cpus_arr, count, bsp)) = limine::mp_cpus() {
             let entry = core::ptr::addr_of!(limine_ap_entry) as *const () as u64;
