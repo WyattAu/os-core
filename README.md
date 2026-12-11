@@ -48,6 +48,7 @@ crates/omni-io        K2 leaf: Linux io_uring seam over raw syscalls (REQ-OS-004
 crates/omni-tick      store: fixed-width tick record + append-only segment store (REQ-OS-010)
 crates/omni-md        data plane: SBE frame -> tick decode + descriptor fan-out (ADR-0017)
 crates/omni-md-server the data plane's HTTP surface: /ticks/latest/{n}, /stats
+crates/omni-order     order-entry seam: risk gate matrix + FIX 4.2 / OUCH encoders (REQ-OS-009, ADR-0025)
 crates/omni-task      cooperative scheduler with Sleep(n) slots (REQ-OS-008)
 crates/omni-block     BlockDevice seam: BlockRam + NVMe session impl (REQ-OS-006)
 crates/omni-heap      bitmap page allocator (REQ-OS-007)
