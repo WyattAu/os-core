@@ -877,3 +877,37 @@ end-to-end (CHAINTEST marker + the live boot log); the ESP FAT was
 corrupt (limine.conf read I/O-error — Limine's "config file not
 found"), repaired with fsck + restored from on-disk backups; the
 UDP/beacon + serial collectors run unattended.
+
+## 2026-12-10 III / 12-11 — boot path made robust; the native loop parked
+
+The boot chain was rebuilt from the ground up this session: the ESP
+FAT corrupts under repeated hard power-cycles (limine.conf read
+I/O-error -> Limine's "config file not found"), repaired twice via
+SystemRescue over the serial wire; systemd-boot is now the PRIMARY
+loader (CachyOS default, 10 s menu) with a chain-load entry for
+Limine, so a broken Limine config can never block CachyOS and the
+firmware-level one-shot (`bootctl set-oneshot omniosk.conf`) selects
+the experiment. The firmware boots "Linux Boot Manager" first
+(BootCurrent 0002 measured).
+
+Kernel-side hardening committed (e2214e9): APs park with interrupts
+disabled (the lidt/sti bring-up before the BSP's IDT was loaded =
+silent triple-fault reset loop), IDT loaded before the AP publish,
+timer_start before the MMIO span (the PIT outlives hangs -> the
+software stall watchdog CF9 self-resets after 120 s), the heap
+excludes the Limine BSP stack, and the CMOS needle is now a
+five-marker rolling history with a run-start sentinel (a stale 0xD1
+from a prior run masqueraded once and is now impossible).
+
+Measured constants for the WDT: ACPI PMBASE 0x1800 (the old SMI_EN
+0x3D0 was the VGA range — the iTCO never armed before), TCO base
+0x400, PMC PWRM 0xFE000000 with memory decode OFF (the direct GCS
+read froze the bus; MSE must be enabled first). The iTCO expiry
+turns into an SMI (NO_REBOOT), so the chipset watchdog is NOT the
+self-heal; the software stall watchdog is.
+
+The native debugging resumes next session with the serial console
+(proven: FTDI + F/F null modem, live boot log) as the primary
+instrument. The last full native logs end in the pre-beacon span;
+the last two fires produced no native run at all (the boot path was
+the blocker, now fixed).
