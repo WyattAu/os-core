@@ -226,11 +226,10 @@ core::arch::global_asm!(
     ".global limine_ap_entry",
     "limine_ap_entry:",
     "    lock inc qword ptr [rip + AP_ALIVE]",
-    /* PARK ONLY (2026-12-10): programming the AP timer + lidt/sti
-       here faulted into a silent triple-fault reset loop on hardware
-       before the BSP had loaded the IDT. The APs park with
-       interrupts disabled; the per-AP timer tranche returns once
-       the native BSP path is stable end to end. */
+    /* PARK ONLY: the per-AP timer bring-up wedged the machine on
+       hardware (2026-12-11) and the stall watchdog did not catch it.
+       The tranche returns with proper instrumentation; until then the
+       APs park with interrupts disabled. */
     "    cli",
     "1:",
     "    hlt",
