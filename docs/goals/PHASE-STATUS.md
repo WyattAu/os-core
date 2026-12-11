@@ -911,3 +911,29 @@ The native debugging resumes next session with the serial console
 instrument. The last full native logs end in the pre-beacon span;
 the last two fires produced no native run at all (the boot path was
 the blocker, now fixed).
+
+## 2026-12-11 IV — THE NATIVE SMOKE PASSES ON HARDWARE (the protocol root cause)
+
+The pre-beacon "hang" was never a hang: the /OMNIOSK limine.conf entry
+was being booted with `protocol: multiboot2` against the NATIVE ELF,
+whose multiboot2 path panics instantly (invalid magic) on the screen
+only. With the entry fixed to `protocol: limine` the full native smoke
+ran on the M710q, live over the serial wire:
+
+    NVME IDENT PASS / READ CONSISTENT / WRITE PASS (scratch) / GPT parsed
+    NIC UDP fired / TIMER PASS / TASK PASS / SLEEP PASS / RING SMOKE PASS
+    RX: cpus=4 aps=3 perap=0
+    PERSIST PASS / RESET (default OS takes over)
+
+It then ran 44 consecutive cycles (the firmware order was temporarily
+Limine-first during a menu experiment) without a single failure before
+one cycle hung -- incidental but real repeatability evidence. perap=0
+remains: the APs are parked (cli/hlt) until the per-AP LAPIC timer
+tranche.
+
+Boot architecture, final: systemd-boot is the firmware default
+(CachyOS, no menu); OMNIOSK is selected ONLY via `bootctl set-oneshot
+omniosk.conf` (chain-load Limine); after any reset the board lands
+CachyOS. The Limine menu itself cannot use this board's serial (only
+the kernel writes the UART directly), so the menu is scraped via the
+kernel's own log, and it is out of the normal path by design.
