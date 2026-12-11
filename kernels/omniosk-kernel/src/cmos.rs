@@ -128,6 +128,20 @@ pub fn write_diag(ports: &mut impl PortIo, v: u8) {
         return;
     }
     cmos_write_byte(MARKER_DIAG_OFF, v, ports);
+    // Rolling 4-marker history at 0x3A..0x3D (newest at 0x3A): one
+    // power-cycle then reports the last five markers (with 0x3F),
+    // not just one. The NIC self-test bits previously lived here;
+    // the mb2 loop prints those over serial anyway.
+    let h = [
+        cmos_read_byte(MARKER_BITS_OFF, ports),
+        cmos_read_byte(MARKER_BITS_OFF + 1, ports),
+        cmos_read_byte(MARKER_BITS_OFF + 2, ports),
+        cmos_read_byte(MARKER_BITS_OFF + 3, ports),
+    ];
+    cmos_write_byte(MARKER_BITS_OFF, v, ports);
+    cmos_write_byte(MARKER_BITS_OFF + 1, h[0], ports);
+    cmos_write_byte(MARKER_BITS_OFF + 2, h[1], ports);
+    cmos_write_byte(MARKER_BITS_OFF + 3, h[2], ports);
     CMOS_LOCK.store(false, Ordering::Relaxed);
 }
 

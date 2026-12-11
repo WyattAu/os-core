@@ -149,25 +149,25 @@ fn wdt_arm(ports: &mut RawPorts) {
     // Order: decode every base from config space (always safe),
     // enable the PMC's memory decode, THEN touch GCS. Absent bases
     // skip the clear and beacon it — never touch an undecoded MMIO.
-    const CF8: u32 = 0xCF8;
-    const CFC: u32 = 0xCFC;
-    let cfg32 = |f: u32, off: u32| -> u32 {
-        ports.out32(CF8, 0x8000_0000 | (31 << 11) | (f << 8) | (off & 0xFC));
-        ports.in32(CFC)
+    const CF8: u16 = 0xCF8;
+    let cfg32 = |off: u32| -> u32 { nvme::cfg32(0, 31, off) };
+    let cfg32w = |off: u32, v: u32| {
+        let addr = 0x8000_0000 | (31 << 11) | (off & 0xFC);
+        outw(CF8, addr as u16);
+        outw(CF8 + 2, (addr >> 16) as u16);
+        outw(0xCFC, v as u16);
+        outw(0xCFE, (v >> 16) as u16);
     };
-    let acpi = (cfg32(2, 0x40) & 0xFFC0) as u16; // PMC @0x40
-    let tco = (cfg32(4, 0x50) & 0xFFE0) as u16;  // SMBus @0x50
-    let pwrm = cfg32(2, 0x48);                   // PMC @0x48
+    let acpi = (cfg32(0x40) & 0xFFC0) as u16; // PMC @0x40
+    let tco = (cfg32(0x50) & 0xFFE0) as u16;  // SMBus @0x50
+    let pwrm = cfg32(0x48);                   // PMC @0x48
     wdt_diag(ports, 0xCB);
 
     // The NO_REBOOT clear, gated on a decoded PWRM + memory enable.
     if pwrm != 0 && pwrm < 0xF000_0000 {
-        let cmd_addr = 0x8000_0000 | (31 << 11) | (2 << 8) | 0x04;
-        ports.out32(CF8, cmd_addr);
-        let cmd = ports.in32(CFC);
+        let cmd = cfg32(0x04);
         if cmd & 0x2 == 0 {
-            ports.out32(CF8, cmd_addr);
-            ports.out32(CFC, cmd | 0x2); // memory space enable
+            cfg32w(0x04, cmd | 0x2); // memory space enable
         }
         unsafe {
             const NO_REBOOT: u32 = 1 << 5;
@@ -226,53 +226,12 @@ core::arch::global_asm!(
     ".global limine_ap_entry",
     "limine_ap_entry:",
     "    lock inc qword ptr [rip + AP_ALIVE]",
-    /* The AP came out of INIT with its local APIC DISABLED (EAE=0)
-       and LIMINE'S IDTR loaded — enable the LAPIC (MSR 0x1B bit 11),
-       load OUR IDT, then program the timer. */
-    "    mov ecx, 0x1B",
-    "    rdmsr",
-    "    or eax, 0x800",
-    "    wrmsr",
-    /* The software enable: the spurious-vector register (0xF0) bit 8
-       — without it the LAPIC is soft-disabled and the timer never
-       counts (the readback proves: the count register holds the
-       written value, unmodified). Vector 0xFF + enable = 0x1FF.
-       ORDERING FIX (measured 2026-12-10): r15 must hold the LAPIC
-       base BEFORE any [r15+...] access — the original order wrote
-       [r15+0xF0] through Limine's leftover r15 (a wild write: benign
-       in QEMU where r15 starts 0, a #PF/MMIO wedge on real silicon).
-       The MSR read now runs FIRST. */
-    "    mov ecx, 0x1B",
-    "    rdmsr",
-    "    shl rdx, 32",
-    "    or rax, rdx",
-    "    movabs r8, 0xfffff000",
-    "    and rax, r8",
-    "    mov r15, rax",
-    "    lidt [rip + IDT_DESC]",
-    "    mov dword ptr [r15 + 0xF0], 0x1FF",
-    "    mov dword ptr [r15 + 0x320], 0x51",
-    "    mov dword ptr [r15 + 0x3E0], 0x3",
-    "    mov dword ptr [r15 + 0x380], 0x40000",
-    /* Read-back: LVT, divide cfg, initial count, EAE|TPR — stored
-       into AP_LAPIC_STATE; the BSP beacons it verbatim (one boot
-       names the mis-programmed register). */
-    "    lea rbx, [rip + AP_LAPIC_STATE]",
-    "    mov eax, [r15 + 0x320]",
-    "    mov [rbx], eax",
-    "    mov eax, [r15 + 0x3E0]",
-    "    mov [rbx + 4], eax",
-    "    mov eax, [r15 + 0x380]",
-    "    mov [rbx + 8], eax",
-    "    mov eax, [r15 + 0x80]",
-    "    mov [rbx + 12], eax",
-    "    mov ecx, 0x1B",
-    "    rdmsr",
-    "    test dl, 0x8",
-    "    jz 2f",
-    "    or dword ptr [rbx + 12], 0x80",
-    "2:",
-    "    sti",
+    /* PARK ONLY (2026-12-10): programming the AP timer + lidt/sti
+       here faulted into a silent triple-fault reset loop on hardware
+       before the BSP had loaded the IDT. The APs park with
+       interrupts disabled; the per-AP timer tranche returns once
+       the native BSP path is stable end to end. */
+    "    cli",
     "1:",
     "    hlt",
     "    jmp 1b",
@@ -1428,6 +1387,8 @@ fn push_dec(buf: &mut [u8], mut v: usize) -> usize {
 
 fn kernel_sleep_ticks(uart: &mut Serial<RawPorts>, target: usize) -> usize {
     use core::sync::atomic::Ordering;
+    let mut mp = RawPorts;
+    wdt_diag(&mut mp, 0xD1); // the pre-timer sleep span entered
     let start = TIMER_TICKS.load(Ordering::Relaxed);
     let goal = start.saturating_add(target);
     let mut last = start;
@@ -1450,7 +1411,11 @@ fn kernel_sleep_ticks(uart: &mut Serial<RawPorts>, target: usize) -> usize {
         // hardware-smoke hang the CMOS stage byte pinned at NIC_OK:
         // the beacon ran before `timer_start`, slept, and never woke.
         stalled += 1;
+        if stalled == 1_000_000 {
+            wdt_diag(&mut mp, 0xE1); // the loop IS spinning, no tick yet
+        }
         if stalled > 5_000_000 {
+            wdt_diag(&mut mp, 0xE2); // bailing: bounded
             uart.write_str("sleep: no tick progress\n");
             return now.saturating_sub(start);
         }
@@ -2353,6 +2318,12 @@ extern "C" fn kernel_main() -> ! {
         // DMA slide first: everything below can hand buffers to
         // hardware.
         limine::capture_slide();
+        // Run-start sentinel: clear the diag byte and the 4-marker
+        // history so THIS run owns every byte the needle reports.
+        wdt_diag(&mut ports, 0xC0);
+        for _ in 0..4 {
+            wdt_diag(&mut ports, 0x00);
+        }
         wdt_diag(&mut ports, 0xC0);
         // Interrupt gates deliver with CS = Limine's 64-bit code
         // selector (0x28); the identity build keeps its own 0x08.
@@ -2428,6 +2399,20 @@ extern "C" fn kernel_main() -> ! {
         // SAFETY: asm-defined extern static, read-only address take.
         let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
         idt_set(0x51, ap_isr as *const () as usize);
+        // The IDT must be LIVE before any AP can take an interrupt:
+        // the stub lidt's IDT_DESC, whose base was previously set
+        // only in timer_start (later) — an AP tick through a garbage
+        // table is a silent triple fault (the reset loop measured
+        // 2026-12-10).
+        // SAFETY: IDT is a static owned by the boot thread before sti.
+        unsafe {
+            IDT_DESC.base = core::ptr::addr_of!(IDT) as usize as u64;
+            core::arch::asm!(
+                "lidt [{}]",
+                in(reg) core::ptr::addr_of!(IDT_DESC),
+                options(nostack)
+            );
+        }
         wdt_diag(&mut ports, 0xCA);
         CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
         uart.write_str("LIMINE4 OK cpus=");
@@ -2490,6 +2475,11 @@ extern "C" fn kernel_main() -> ! {
     uart.write_str("HEAP PASS\n");
     cmos::write_stage(&mut ports, cmos::STAGE_HEAP_OK);
     wdt_diag(&mut ports, 0xC3);
+    // The tick source BEFORE anything that can hang: the PIT keeps
+    // running through any later hang, so the software stall watchdog
+    // (CF9 after 120 s without progress) can always self-reset.
+    timer_start();
+    wdt_diag(&mut ports, 0xC4);
     if boot_protocol() == 4 {
         // Above-4-GiB device MMIO (the NVMe BAR) needs an identity
         // mapping Limine does not provide (base revision 0 maps RAM
@@ -2523,9 +2513,6 @@ extern "C" fn kernel_main() -> ! {
     // forever on real hardware — the hang the CMOS stage byte pinned
     // at NIC_OK. The QEMU gates never caught it: their boot paths have
     // no RTL8168, so the probe fails and the beacon never runs.
-    timer_start();
-    wdt_diag(&mut ports, 0xC4);
-
     // The keystone moment: the Lean-proved descriptor ring, bare metal.
     let ring: SpscRing<8> = SpscRing::new();
     let mut failed = false;
