@@ -36,6 +36,7 @@ first shippable artifacts only.
 | REQ-OS-006 | NVMe block-write path in `omniosk`: WRITE one block to LBA 1 over the I/O queues, read it back, byte-compare in-kernel; the full block path (read + write + verify) asserted in the QEMU smoke gate | SHOULD |
 | REQ-OS-007 | `omni-heap`: deterministic bitmap page allocator for the microcore — borrowed bitmap (kernel `static` or stack array), `no_std`, panic-free (every failure is a `Result`), first-fit deterministic layout | SHOULD |
 | REQ-OS-008 | Microcore tick + sleep: PIT-backed ~1 kHz tick (PIC remapped to 0x50+, IRQ0 only), IDT with 64-bit gates + fault gates, interrupt-driven `hlt` sleep with a no-progress guard; `omni-task` cooperative round-robin task slots consume the tick | SHOULD |
+| REQ-OS-009 | `omni-order`: order-entry gateway seam (ADR-0025) — `no_std`, no `unsafe`, fixed-capacity gate state; the pre-trade matrix in the fixed order (collar, qty, notional, rate, self-trade, dedupe, kill switch) with per-gate tests, and FIX 4.2 / OUCH-shaped encoders verified by length + checksum | SHOULD |
 
 ## Traceability Matrix
 

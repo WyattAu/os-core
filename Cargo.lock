@@ -752,6 +752,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "omni-order"
+version = "0.1.0"
+
+[[package]]
 name = "omni-ring"
 version = "0.2.0"
 dependencies = [

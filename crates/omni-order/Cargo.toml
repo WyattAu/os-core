@@ -1,0 +1,17 @@
+[package]
+name = "omni-order"
+description = "Order-entry gateway seam: pre-trade risk gates and FIX 4.2 / OUCH encoding (REQ-OS-009, ADR-0025)."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[package.metadata.layers]
+tier = "L1"

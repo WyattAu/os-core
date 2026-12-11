@@ -937,3 +937,18 @@ omniosk.conf` (chain-load Limine); after any reset the board lands
 CachyOS. The Limine menu itself cannot use this board's serial (only
 the kernel writes the UART directly), so the menu is scraped via the
 kernel's own log, and it is out of the normal path by design.
+
+## 2026-12-11 V — B1 lands: the omni-order gateway seam (REQ-OS-009)
+
+`crates/omni-order` (ADR-0025, the HFT tranche that needs no
+hardware): `no_std`, no allocation, no `unsafe`, fixed-capacity
+state. The gate matrix in the fixed ADR order (collar, qty,
+notional, rate, self-trade, dedupe, kill switch) with one test per
+gate plus the ordering and no-consume-on-reject properties; FIX 4.2
+`NewOrderSingle` and OUCH-shaped encoders; the gateway seam where
+venue encoding is a leaf (the same gate state serves both). 10
+integration tests, clippy-clean under the estate's pedantic posture.
+
+Next in this tranche: the session layer (heartbeats, seq gap
+handling) on the omni-service seam, and the venue simulator fixture
+for the wire path.
