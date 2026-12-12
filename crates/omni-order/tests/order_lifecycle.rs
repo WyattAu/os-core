@@ -13,7 +13,10 @@ fn full_lifecycle_to_filled() {
         b.on_event(1, Event::Fill { qty: 40 }),
         Ok(OrderState::PartiallyFilled)
     );
-    assert_eq!(b.get(1).map(omni_order::order_state::Order::leaves_qty), Some(60));
+    assert_eq!(
+        b.get(1).map(omni_order::order_state::Order::leaves_qty),
+        Some(60)
+    );
     assert_eq!(
         b.on_event(1, Event::Fill { qty: 60 }),
         Ok(OrderState::Filled)

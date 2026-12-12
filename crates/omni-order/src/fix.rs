@@ -33,17 +33,7 @@ pub fn encode_new_order(
     ts: &[u8],
     intent: &OrderIntent,
 ) -> Result<usize, EncodeError> {
-    // 8=FIX.4.2<1> 9=<up to 6 digits><1>
-    const PREFIX_MAX: usize = 10 + 2 + 6 + 1;
-    if out.len() < PREFIX_MAX {
-        return Err(EncodeError::Buffer);
-    }
-    let body_start = PREFIX_MAX;
-    let body_end = {
-        let mut w = Writer {
-            out,
-            pos: body_start,
-        };
+    encode_body(out, |w| {
         w.field(b"35", b"D")?;
         w.field(b"49", sender)?;
         w.field(b"56", target)?;
@@ -57,6 +47,92 @@ pub fn encode_new_order(
         w.field(b"40", b"2")?; // OrdType: limit
         w.num(b"44", intent.price)?;
         w.field(b"59", b"0")?; // TimeInForce: day
+        Ok(())
+    })
+}
+
+/// Encodes an `OrderCancelRequest` (35=F): the original id, the new
+/// client id, symbol, side, and the quantity to cancel.
+///
+/// # Errors
+/// [`EncodeError::Buffer`] when `out` cannot hold the message.
+#[allow(clippy::too_many_arguments)] // a wire encoder's fields are the wire
+pub fn encode_cancel(
+    out: &mut [u8],
+    seq: u32,
+    sender: &[u8],
+    target: &[u8],
+    ts: &[u8],
+    orig_cl_ord_id: u64,
+    cl_ord_id: u64,
+    intent: &OrderIntent,
+) -> Result<usize, EncodeError> {
+    encode_body(out, |w| {
+        w.field(b"35", b"F")?;
+        w.field(b"49", sender)?;
+        w.field(b"56", target)?;
+        w.num(b"34", u64::from(seq))?;
+        w.field(b"52", ts)?;
+        w.num(b"41", orig_cl_ord_id)?;
+        w.num(b"11", cl_ord_id)?;
+        w.field(b"55", intent.symbol_bytes())?;
+        w.field(b"54", &[intent.side.fix()])?;
+        w.num(b"38", intent.qty)?;
+        Ok(())
+    })
+}
+
+/// Encodes an `OrderCancelReplaceRequest` (35=G): the original id,
+/// the new id, and the replacement terms.
+///
+/// # Errors
+/// [`EncodeError::Buffer`] when `out` cannot hold the message.
+#[allow(clippy::too_many_arguments)] // a wire encoder's fields are the wire
+pub fn encode_cancel_replace(
+    out: &mut [u8],
+    seq: u32,
+    sender: &[u8],
+    target: &[u8],
+    ts: &[u8],
+    orig_cl_ord_id: u64,
+    cl_ord_id: u64,
+    intent: &OrderIntent,
+) -> Result<usize, EncodeError> {
+    encode_body(out, |w| {
+        w.field(b"35", b"G")?;
+        w.field(b"49", sender)?;
+        w.field(b"56", target)?;
+        w.num(b"34", u64::from(seq))?;
+        w.field(b"52", ts)?;
+        w.num(b"41", orig_cl_ord_id)?;
+        w.num(b"11", cl_ord_id)?;
+        w.field(b"55", intent.symbol_bytes())?;
+        w.field(b"54", &[intent.side.fix()])?;
+        w.num(b"38", intent.qty)?;
+        w.field(b"40", b"2")?;
+        w.num(b"44", intent.price)?;
+        Ok(())
+    })
+}
+
+/// The shared message writer: body first at a reserved prefix, then
+/// the 9= length and 10= checksum around it.
+fn encode_body(
+    out: &mut [u8],
+    f: impl FnOnce(&mut Writer<'_>) -> Result<(), EncodeError>,
+) -> Result<usize, EncodeError> {
+    // 8=FIX.4.2<1> 9=<up to 6 digits><1>
+    const PREFIX_MAX: usize = 10 + 2 + 6 + 1;
+    if out.len() < PREFIX_MAX {
+        return Err(EncodeError::Buffer);
+    }
+    let body_start = PREFIX_MAX;
+    let body_end = {
+        let mut w = Writer {
+            out,
+            pos: body_start,
+        };
+        f(&mut w)?;
         w.pos
     };
     let body_len = body_end - body_start;
