@@ -13,4 +13,5 @@
 
 pub mod net;
 pub mod qemu_exit;
+pub mod regs;
 pub mod serial;
