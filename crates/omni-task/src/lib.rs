@@ -15,6 +15,8 @@
 
 #![no_std]
 
+pub mod smp;
+
 /// Every fallible operation's failure mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskError {
@@ -97,6 +99,27 @@ impl<const N: usize> Scheduler<N> {
             wake_at: 0,
         });
         Ok(())
+    }
+
+    /// Takes the first AWAKE task out of the table (work stealing:
+    /// the thief adopts it on its own CPU). Deterministic: the lowest
+    /// slot index wins.
+    pub(crate) fn take_awake(&mut self) -> Option<TaskSlot> {
+        let idx = self
+            .slots
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|t| t.wake_at <= self.ticks))?;
+        let slot = self.slots.get_mut(idx)?.take();
+        slot
+    }
+
+    /// Adopts a stolen task into the first free slot.
+    pub(crate) fn adopt(&mut self, task: TaskSlot) -> bool {
+        let Some(slot) = self.slots.iter_mut().find(|s| s.is_none()) else {
+            return false;
+        };
+        *slot = Some(task);
+        true
     }
 
     /// Number of live (not retired) tasks — sleeping tasks are live.
