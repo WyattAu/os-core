@@ -20,6 +20,7 @@ pub mod gateway;
 pub mod intent;
 pub mod ouch;
 pub mod session;
+pub mod wire;
 
 /// Writes `v` as ASCII decimal digits; returns the digit count, or
 /// `None` when `out` cannot hold it.
