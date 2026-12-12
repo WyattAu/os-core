@@ -115,6 +115,107 @@ pub fn encode_cancel_replace(
     })
 }
 
+/// Encodes a `Heartbeat` (35=0), carrying `test_req_id` when the peer
+/// asked for one (tag 112).
+///
+/// # Errors
+/// [`EncodeError::Buffer`] when `out` cannot hold the message.
+pub fn encode_heartbeat(
+    out: &mut [u8],
+    seq: u32,
+    sender: &[u8],
+    target: &[u8],
+    ts: &[u8],
+    test_req_id: Option<&[u8]>,
+) -> Result<usize, EncodeError> {
+    encode_body(out, |w| {
+        w.field(b"35", b"0")?;
+        w.field(b"49", sender)?;
+        w.field(b"56", target)?;
+        w.num(b"34", u64::from(seq))?;
+        w.field(b"52", ts)?;
+        if let Some(id) = test_req_id {
+            w.field(b"112", id)?;
+        }
+        Ok(())
+    })
+}
+
+/// Encodes a `TestRequest` (35=1): asks the peer for a heartbeat.
+///
+/// # Errors
+/// [`EncodeError::Buffer`] when `out` cannot hold the message.
+pub fn encode_test_request(
+    out: &mut [u8],
+    seq: u32,
+    sender: &[u8],
+    target: &[u8],
+    ts: &[u8],
+    test_req_id: &[u8],
+) -> Result<usize, EncodeError> {
+    encode_body(out, |w| {
+        w.field(b"35", b"1")?;
+        w.field(b"49", sender)?;
+        w.field(b"56", target)?;
+        w.num(b"34", u64::from(seq))?;
+        w.field(b"52", ts)?;
+        w.field(b"112", test_req_id)?;
+        Ok(())
+    })
+}
+
+/// One execution report's variable content.
+#[derive(Clone, Copy)]
+pub struct ExecReport<'a> {
+    /// The venue's order id (tag 37).
+    pub order_id: &'a [u8],
+    /// The client order id (tag 11).
+    pub cl_ord_id: u64,
+    /// `ExecType` (tag 150): 0=new, 4=cancelled, 8=rejected, F=trade.
+    pub exec_type: u8,
+    /// `OrdStatus` (tag 39): 0=new, 1=partial, 2=filled, 4=cancelled, 8=rejected.
+    pub ord_status: u8,
+    /// Last executed quantity (tag 32).
+    pub last_qty: u64,
+    /// Last executed price (tag 31).
+    pub last_px: u64,
+    /// Cumulative quantity (tag 14).
+    pub cum_qty: u64,
+}
+
+/// Encodes an `ExecutionReport` (35=8).
+///
+/// # Errors
+/// [`EncodeError::Buffer`] when `out` cannot hold the message.
+#[allow(clippy::too_many_arguments)] // a wire encoder's fields are the wire
+pub fn encode_exec_report(
+    out: &mut [u8],
+    seq: u32,
+    sender: &[u8],
+    target: &[u8],
+    ts: &[u8],
+    intent: &OrderIntent,
+    report: &ExecReport<'_>,
+) -> Result<usize, EncodeError> {
+    encode_body(out, |w| {
+        w.field(b"35", b"8")?;
+        w.field(b"49", sender)?;
+        w.field(b"56", target)?;
+        w.num(b"34", u64::from(seq))?;
+        w.field(b"52", ts)?;
+        w.field(b"37", report.order_id)?;
+        w.num(b"11", report.cl_ord_id)?;
+        w.field(b"150", &[report.exec_type])?;
+        w.field(b"39", &[report.ord_status])?;
+        w.field(b"55", intent.symbol_bytes())?;
+        w.field(b"54", &[intent.side.fix()])?;
+        w.num(b"32", report.last_qty)?;
+        w.num(b"31", report.last_px)?;
+        w.num(b"14", report.cum_qty)?;
+        Ok(())
+    })
+}
+
 /// The shared message writer: body first at a reserved prefix, then
 /// the 9= length and 10= checksum around it.
 fn encode_body(
