@@ -1,0 +1,334 @@
+# Five-Year Sprint Roadmap (2026-2031)
+
+Status: **DRAFT** - re-planned at every quarter boundary from measurements.
+
+This is the execution view of the vision corpus
+([index.md](index.md), 1,250 breakthroughs across 126 pillars, six
+keystones K1-K6, four phases in [ADR-0009](../adr/0009-ten-year-goals-phasing.md)).
+It does not replace the corpus: every sprint below is tagged with the
+keystones and pillars it advances. The ten-year phase table is the
+long arc; this document is the next five years, cut into two-week
+sprints.
+
+## Conventions
+
+- **Sprint = 2 weeks.** Ends on a GATE: a test suite, a QEMU gate, a
+  hardware cycle, a `lake build`, or a measured benchmark. A sprint
+  with no gate is not a sprint.
+- **S<N>** = the Nth sprint from 2026-12 (S0 is the current state).
+- Every 6th sprint is a **stabilization sprint** (no new features:
+  gates, docs, ledger, debt).
+- One operator + AI agents: sprints are written to be independently
+  deliverable and verifiable, never to depend on unspoken context.
+- **Hardware gates** are named when a purchase is required (i210
+  card, FPGA board, GPU target).
+- **HFT** is the revenue line: its sprints run in parallel with the
+  keystone track and are marked `hft`.
+
+## Phase mapping
+
+| Year | Sprints | Phase position (10-year table) |
+|---|---|---|
+| 1 | S1-S26 | P2 exit (bare-metal seed done; FPGA beachhead opens) -> P3 entry |
+| 2 | S27-S52 | P3: verified microkernel core |
+| 3 | S53-S78 | P3: language v1, proof-carrying boot |
+| 4 | S79-S104 | P3 exit -> P4 entry (heterogeneous stack) |
+| 5 | S105-S130 | P4: integrated stack, full trading demo |
+
+---
+
+# Year 1 - "Prove the core on one board" (S1-S26)
+
+Year-1 theme: the microcore becomes genuinely multi-core and the first
+FPGA beachhead lands. The HFT seed grows into a working paper-trading
+system.
+
+## Quarter 1 (S1-S6)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S1 | SMP safety: the serial-safe AP design (register-preserving AP ISRs, memory-only AP fault gate, AP heartbeat). The APs run the per-CPU scheduler with the LAPIC timer armed. | hardware: `perap>0` in the RX line, no wedge, board returns | K4 |
+| S2 | Per-CPU data structures (per-CPU GDT/TSS, stack registry, `current()` via GS or LAPIC id). | QEMU gate + hardware smoke | K4 |
+| S3 | Kernel work stealing over `omni-task::SmpScheduler` (locked run queues; proptests in the workspace, integration on hardware). | QEMU `-smp 4` gate asserts AP dispatch | K4 |
+| S4 | HFT: the i210 driver, part 1 - BAR map, init, PHY link, Rx/Tx descriptor rings, poll-mode Rx. (Hardware: the i210 card.) | loopback Rx on hardware | K2, hft |
+| S5 | HFT: the i210 driver, part 2 - hardware timestamps (SYSTIM read API, Tx stamp retrieval), the tick store's hardware-stamp column. | stamped ingress measured vs TSC | K2, hft |
+| S6 | Stabilization: gates, ledger, docs; the quarter retro. | all gates green | - |
+
+## Quarter 2 (S7-S12)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S7 | The feed demo across cores: SBE decode distributed over the AP run queues; tick-store invariants (521/530) hold under concurrency. | 4-core decode run, invariants green | K4, hft |
+| S8 | Order entry live-sim: the gateway wired to the venue simulator over real sockets on the board; gate decisions logged to the tick store. | paper-trading session, full gate matrix | hft |
+| S9 | PTP: 1588 servo against the i210 PHC, linuxptp as the LAN grandmaster reference. | sync within +/-1 us over a 1 h soak | hft |
+| S10 | GPU compute rung 1 (ADR-0021): the iGPU GOP display rung is done; now the first driverless compute smoke on the Intel iGPU (instruction ring, one shader). | a compute smoke renders/prints on the iGPU | gfx |
+| S11 | K2: the DPDK-style bypass spike (userspace first): poll-mode packet capture on the i210 at line rate. | measured pps + zero-copy buffer proof | K2 |
+| S12 | Stabilization. | all gates green | - |
+
+## Quarter 3 (S13-S18) - the FPGA beachhead
+
+*Hardware gate: one FPGA dev board (Lattice ECP5 or Xilinx Artix-7,
+~£150-300).*
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S13 | FPGA bring-up: toolchain (open-source Yosys/nextpnr for ECP5), blink, UART echo. | a bitstream that echoes on the board's serial | K5 |
+| S14 | K5: the cut-through parser, v0 - Ethernet/IP/UDP header parse in RTL/pipeline form, simulated + synthesized. | RTL sim testbench + a waveform capture | K5 |
+| S15 | K5: the parser on silicon - feed the i210's MAC with a mirror tap into the FPGA. | parsed frames from the live NIC | K5, hft |
+| S16 | K1/K5: the DMA ring descriptor format shared between software and RTL (one spec, two implementations). | the same descriptor consumed by both | K1, K5 |
+| S17 | The tick store on the FPGA path: timestamped parsed frames land in the kernel's tick store. | end-to-end feed -> tick store | hft, K5 |
+| S18 | Stabilization. | all gates green | - |
+
+## Quarter 4 (S19-S26)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S19 | K6: the DSL first rung - the proc-macro DSL for zero-bypass descriptors (a real syntax over the register model). | a macro-generated descriptor used in the kernel | K6 |
+| S20 | K6: the DSL -> codegen for one target (the i210 register block generated from the DSL). | generated driver compiles + runs | K6 |
+| S21 | K3: the microcore refinement proof, part 1 - the boot path's model in Lean (requests answered, heap invariants). | `lake build` with #print axioms | K3 |
+| S22 | K3: the refinement test oracle executing the Lean model against the Rust (the refinement.rs pattern for the kernel). | oracle green | K3 |
+| S23 | Order entry: the drop-copy consumer + session reconnect/replay over the real simulator. | a forced-disconnect session recovers with no lost ack | hft |
+| S24 | The GPU compute rung 2: a second shader + memory upload/download on the iGPU. | a measured kernel on the iGPU | gfx |
+| S25 | The feed demo: multi-core + i210 + FPGA tap in one run. | the full data plane on one board | hft, K4, K5 |
+| S26 | Stabilization + the year retro: re-plan year 2 from measurements. | all gates green | - |
+
+**Year-1 exit:** one board runs the full data plane (feed -> parse -> tick store) with SMP, a production NIC, PTP, an FPGA tap, and a paper-trading order path; the microcore's boot path has a Lean model with an executing oracle.
+
+---
+
+# Year 2 - "The verified microkernel core" (S27-S52)
+
+Theme: P3's core. The refinement proof moves from the boot path to
+scheduling and memory; the language grows a real compiler; the HFT
+stack gets alpha and execution depth.
+
+## Quarter 5 (S27-S32)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S27 | Scheduler invariants in Lean (no starvation, bounded latency) + the Rust oracle. | `lake build`, no sorryAx | K3, K4 |
+| S28 | Memory: the page allocator's refinement proof (model equivalence, already proptest-backed, now Lean). | proof + oracle | K3 |
+| S29 | The capability system on the microcore: `omni-cap` tokens enforced in the kernel's MMIO path (zero-bypass). | a capability-checked driver access | K1 |
+| S30 | Proof-carrying boot, v0: the boot image embeds the proof manifest; the loader checks it. | a boot refused without its manifest | K3 |
+| S31 | HFT: alpha pipeline v0 - a signal over the tick store (deterministic, replayed). | backtest replay == live replay | hft |
+| S32 | Stabilization. | all gates green | - |
+
+## Quarter 6 (S33-S38)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S33 | K6: the compiler, v1 - the DSL lowers to the IR, the IR to x86 asm. | round-trip: DSL -> asm -> the running kernel | K6 |
+| S34 | K6: the IR verifier (typed, no-bypass) in Lean? (or a Rust checker first, proved later). | a rejected malformed program | K6, K3 |
+| S35 | The FPGA: the limit-order book, v0 in RTL (price-time priority, one symbol). | LOB sim matching the software LOB | K5, hft |
+| S36 | The LOB software oracle (the tick-store-backed reference) for S35's RTL. | identical outputs on the same feed | hft |
+| S37 | The GPU: the tensor compute rung (driverless matmul on the iGPU). | a measured matmul vs CPU | ml, gfx |
+| S38 | Stabilization. | - | - |
+
+## Quarter 7 (S39-S44)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S39 | Consensus/ACID proofs begin: the tick store's append invariants in Lean (LIV sequencing formalized). | proof + oracle | K3, db |
+| S40 | The tick store on CXL/pmem semantics (emulated first): byte-addressable persistence path. | a pmem-backed store passes the format suite | store |
+| S41 | HFT: execution strategy v0 - TWAP over the simulator with the risk gates live. | a full TWAP session, gates enforced | hft |
+| S42 | The order gateway on the FPGA: risk gates in RTL? (a feasibility spike: the kill switch in hardware). | a measured kill-switch latency | hft, K5 |
+| S43 | PTP disciplined TSC -> PHC mapping, logged per run. | drift report over a soak | hft |
+| S44 | Stabilization. | - | - |
+
+## Quarter 8 (S45-S52)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S45 | The microkernel's IPC primitive (the SASOS-enclave seed): a proved message ring. | proof + hardware smoke | K1, K4 |
+| S46 | Zero-trust runtime: the boot measurement + attestation chain (measured boot with a TPM2 if present). | an attested boot log | sec |
+| S47 | The GPU display rung 2: compositor-free scanout from the GOP (windowed viewports). | the panel draws a live surface | gfx, ui |
+| S48 | The HFT UI: the operator surface - the tick store's live memory view in the kernel's own REPL. | the REPL shows live ticks on the board | ui, hft |
+| S49 | The language's first library: zero-bypass drivers written in the DSL (the UART as the proof). | the UART driver from DSL | K6 |
+| S50 | The DMA threat model in the kernel: IOMMU-less containment (bounce buffers, capability-limited DMA). | a hostile device cannot write outside its grant | sec |
+| S51 | Year-2 capstone: the verified core demo - boot, schedule, allocate, IPC - each under its proof manifest. | one hardware run, all manifests checked | K3, K4 |
+| S52 | Stabilization + year retro. | - | - |
+
+**Year-2 exit:** the microkernel core (boot, schedule, alloc, IPC, MMIO) is Lean-modeled with executing oracles; the language compiles to the kernel; the FPGA runs a LOB; the trading stack has alpha + execution + the operator UI.
+
+---
+
+# Year 3 - "Language v1 and the proof-carrying system" (S53-S78)
+
+Theme: P3's second half. The DSL becomes a language users write drivers
+in; the proof gate covers the whole kernel surface; the HFT stack goes
+toward production latency.
+
+## Quarter 9 (S53-S58)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S53 | Language v1: modules, types, the driver model; the compiler's error messages. | 3 drivers written in it | K6 |
+| S54 | The RTL backend of the language: one IR -> Verilog for a ring. | the generated RTL matches the software ring | K6, K5 |
+| S55 | The LOB on FPGA v1: multi-symbol, the book's memory budget measured. | line-rate one symbol, correct multi-symbol | K5, hft |
+| S56 | HFT: the production venue adapter (FIX session against a real certified simulator, e.g., a broker's UAT). | a certified-sim session | hft |
+| S57 | The CXL phase-2: emulated CXL via QEMU + the store's fabric path. | the store runs on the emulated fabric | store |
+| S58 | Stabilization. | - | - |
+
+## Quarter 10 (S59-S64)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S59 | The proof-carrying boot v1: the entire boot path's proof in the image, verified by an independent checker. | an independent checker passes | K3 |
+| S60 | The microkernel's scheduler proof: the full refinement (model -> Rust -> asm) for the context switch. | the switch's refinement theorem | K3, K4 |
+| S61 | The kernel's panic-freedom audit: every failure path returns. | a static audit + the gate | K4 |
+| S62 | The GPU compute rung 3: the tensor engine pipeline on the iGPU (a small model inference). | inference on the iGPU, measured | ml |
+| S63 | The ML pillar: real-time online RL on the microcore (the bandit over execution parameters). | the RL loop adjusts a live TWAP | ml, hft |
+| S64 | Stabilization. | - | - |
+
+## Quarter 11 (S65-S70)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S65 | The FPGA: the full packet engine (parser + LOB + risk in one bitstream). | one bitstream, the full path | K5, hft |
+| S66 | The software/RTL co-synthesis loop: the same spec generates both, the diff is proved. | a co-synthesized component | K5 |
+| S67 | HFT: the multi-venue router (best execution across 2 sim venues). | the router's decisions logged + proved bounds | hft |
+| S68 | The PTP failover (grandmaster loss -> holdover measured). | holdover drift over 1 h | hft |
+| S69 | The security pillar: post-quantum signatures for the boot chain (a hybrid scheme). | an attested PQ boot | sec |
+| S70 | Stabilization. | - | - |
+
+## Quarter 12 (S71-S78)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S71 | The display engine: direct scanout from the tick store (zero-copy visualization). | the panel shows live ticks | gfx, hft |
+| S72 | The input physics rung: sub-ms feedback on the board's keyboard/mouse. | a measured input latency | ui |
+| S73 | The REPL as the operator's math surface: live expressions over memory. | a session transcript | ui |
+| S74 | HFT: the risk engine's regulatory report (the audit trail from gate decisions). | a regulator-format report from the tick store | hft |
+| S75 | The tick store's ZNS path: zoned NVMe writes. | a ZNS-backed store | store |
+| S76 | The database pillar: the query engine over the tick store (relational algebra on silicon path seeded). | a SQL-like query on live ticks | db |
+| S77 | Year-3 capstone: the self-hosted language - the kernel's UART driver proven from source in the DSL. | the driver's proof in the manifest | K6, K3 |
+| S78 | Stabilization + year retro. | - | - |
+
+**Year-3 exit:** language v1 with an RTL backend; the proof gate covers the kernel core; the FPGA runs the full packet engine; multi-venue routing + regulatory reporting exist.
+
+---
+
+# Year 4 - "The integrated system" (S79-S104)
+
+Theme: P3 exit -> P4 entry. The pieces become one system: the
+heterogeneous scheduler, the CXL fabric, the full trading stack on the
+board, and the GPU/FPGA/CPU zero-copy wires.
+
+## Quarter 13 (S79-S84)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S79 | The heterogeneous scheduler: CPU + GPU + FPGA peers under one scheduler. | a workload migrated across all three | K4, area |
+| S80 | The zero-copy CPU<->GPU<->FPGA wire protocol (Pillar XIX): one descriptor, three consumers. | the same buffer read by all three | K5 |
+| S81 | HFT: the consolidated tape (all venues -> one tick store). | the tape's consistency invariant | hft |
+| S82 | The CXL memory pool: the store's data on a pooled segment (emulated). | the store survives a consumer restart | store |
+| S83 | The GPU: the driverless shader pipeline v2 (compute + display in one queue). | a live visual trading surface | gfx |
+| S84 | Stabilization. | - | - |
+
+## Quarter 14 (S85-S90)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S85 | The SASOS-enclave runtime: the process model (enclaves over one address space). | two enclaves isolated by caps | K4 |
+| S86 | The enclave's IPC + shared tick store. | a cross-enclave feed | K1, K4 |
+| S87 | HFT: the full production paper-trading stack on the board (feed -> alpha -> risk -> router -> sim venue). | a 24 h paper session | hft |
+| S88 | The FPGA LOB v2 with cancel/replace at line rate. | measured throughput | K5, hft |
+| S89 | The power/jitter pillar: the jitter budget measured end-to-end (p50/p99/p99.9). | the latency report | area, hft |
+| S90 | Stabilization. | - | - |
+
+## Quarter 15 (S91-S96)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S91 | The GPU tensor engine: the transformer kernel (driverless) on the iGPU. | a token/sec measure | ml, gfx |
+| S92 | Real-time RL v2: the online learner over the execution policy, proven bounds on the update. | a proved regret bound + live run | ml, hft |
+| S93 | The neural network robustness proof (a small policy net, interval proofs). | a certified policy | ml, K3 |
+| S94 | The store's PIM seed: in-memory transforms (a scan pushed to the memory controller model). | the transform off the CPU | ml, store |
+| S95 | The parser's cut-through engine at wire speed on the FPGA (40 GbE if the board allows). | line rate measured | K5, hft |
+| S96 | Stabilization. | - | - |
+
+## Quarter 16 (S97-S104)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S97 | The interconnect's DMA threat model on the FPGA path (containment proved). | a hostile DMA test | sec |
+| S98 | The attestation chain across CPU+FPGA (measured + attested). | one attested heterogeneous boot | sec |
+| S99 | The zero-trust runtime's self-healing: a wedge resets and resumes (the WDT design, general) | an injected hang recovers | sec, K4 |
+| S100 | HFT: the execution algorithms v2 (VWAP/POV) with the RL policy. | the strategy report | hft |
+| S101 | The CXL phase-3: pooled memory across two machines (emulated). | a cross-machine store | store |
+| S102 | The GPU display engine v3: the windowing on direct scanout. | the operator's multi-window surface | gfx, ui |
+| S103 | Year-4 capstone: the integrated heterogeneous demo - CPU+GPU+FPGA+CXL+the trading stack in one boot. | one boot log, every subsystem | all |
+| S104 | Stabilization + year retro. | - | - |
+
+**Year-4 exit:** the heterogeneous stack is real on one board: the scheduler spans CPU/GPU/FPGA, the zero-copy wires work, the enclave runtime isolates, and the full paper-trading stack runs 24 h.
+
+---
+
+# Year 5 - "The stack that ships" (S105-S130)
+
+Theme: P4. From "it runs" to "it is the trading system": production hardening,
+the second board, the operator's daily driver, and the formal release.
+
+## Quarter 17 (S105-S110)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S105 | The production hardening pass: every TODO in the HFT stack triaged. | a zero-TODO report | hft |
+| S106 | The second-board bring-up (the fleet): the same image on hosting01-class hardware. | two boards, one image | fleet |
+| S107 | The OTA path for the kernel (the existing OTA gate extended to the board). | a remote update, verified | fleet |
+| S108 | HFT: live-market certification prep (the venue's conformance suite). | conformance green | hft |
+| S109 | The monitoring stack: the board's metrics into the operator's dashboards. | live dashboards | fleet |
+| S110 | Stabilization. | - | - |
+
+## Quarter 18 (S111-S116)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S111 | The language's standard library v1 (the driver model complete). | the library docs built | K6 |
+| S112 | The compiler's RTL backend v2 (the LOB from the language). | the bitstream from source | K6, K5 |
+| S113 | The proof gate for the whole workspace (`cargo kani` + Lean + the refinement oracles in CI). | one CI gate to rule them | K3 |
+| S114 | HFT: the live venue pilot (a minimal order in a real venue's UAT). | one order, end to end | hft |
+| S115 | The security review: the threat model executed (red-team the board). | the findings triaged | sec |
+| S116 | Stabilization. | - | - |
+
+## Quarter 19 (S117-S122)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S117 | The operator's daily driver: the board replaces the dev workflow parts that are ready. | a week of daily use | ui |
+| S118 | The documentation release: the architecture book from the corpus. | published | docs |
+| S119 | The GPU compute tranche v3 (the small model fine-tune on the iGPU). | a fine-tune, measured | ml |
+| S120 | The FPGA's second role: the crypto offload (the PQ signatures in hardware). | the boot chain accelerated | K5, sec |
+| S121 | HFT: the production risk engine review (the gates against the regulatory matrix). | the compliance matrix | hft |
+| S122 | Stabilization. | - | - |
+
+## Quarter 20 (S123-S130)
+
+| Sprint | Goal | Gate | Tags |
+|---|---|---|---|
+| S123 | The five-year formal release: the kernel's release proofs regenerated + archived. | the release manifest | K3 |
+| S124 | The language's release v1.0. | the release notes | K6 |
+| S125 | The HFT stack's release candidate (paper + UAT). | the RC validation report | hft |
+| S126 | The fleet's golden image (the whole estate on the new stack). | fleet rollout | fleet |
+| S127 | The retrospective against the 10-year corpus: what moved, what did not. | the re-baselined corpus | docs |
+| S128 | The next five years' plan (the second sprint roadmap). | published | docs |
+| S129-S130 | Stabilization + the release party. | all gates green | - |
+
+**Year-5 exit:** the kernel, language, and trading stack are released at 1.0; the fleet runs it; the corpus is re-baselined for the next five years.
+
+---
+
+## Re-plan triggers (any of these re-plans the roadmap)
+
+- A keystone proof fails or is found unsound (K1/K3/K4).
+- A hardware dependency slips > 1 quarter (FPGA board, i210, GPU access).
+- A measured latency misses the HFT budget by > 2x (re-scope the revenue line).
+- The operator's available time changes materially.
+- A better external primitive lands in the estate (dogfood-first: adopt, extend).
+
+## What is honestly NOT promised in five years
+
+- All 1,250 breakthroughs (the corpus is a 10-year arc).
+- Physical silicon tape-outs (explicitly cut in ADR-0009).
+- Vendor-ISA GPU stacks beyond what documented ISAs allow.
+- Perfect first-sprint accuracy: every quarter boundary re-plans from measurements.
