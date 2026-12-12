@@ -85,6 +85,41 @@ pub static AP_ALIVE: core::sync::atomic::AtomicU64 =
 pub static AP_DISPATCH: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+/// The AP stub's per-AP step markers: 0x10 claimed, 0x11 LAPIC base
+/// read, 0x12 LAPIC enabled, 0x13 SVR written, 0x14 timer LVT written,
+/// 0x15 count written, 0x16 sti (parked in hlt). Written from asm,
+/// read with relaxed loads.
+#[no_mangle]
+pub static AP_TRACE: [core::sync::atomic::AtomicU8; 4] =
+    [const { core::sync::atomic::AtomicU8::new(0) }; 4];
+
+/// The AP slot claim: `lock xadd` hands each AP its trace index.
+#[no_mangle]
+pub static AP_CLAIM: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The AP timer ISR fired at least once.
+#[no_mangle]
+pub static AP_ISR_HIT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Reads one AP's trace marker.
+fn ap_trace(i: usize) -> u8 {
+    AP_TRACE
+        .get(i)
+        .map(|s| s.load(core::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(0)
+}
+
+/// True when every claimed AP reached the parked state (0x16).
+fn aps_parked() -> bool {
+    for i in 0..4 {
+        let t = ap_trace(i);
+        if t != 0 && t < 0x16 {
+            return false;
+        }
+    }
+    true
+}
+
 /// One AP scheduling task: bump the dispatch counter and stay queued.
 fn ap_task(_: &mut TaskCtx) -> TaskFlow {
     AP_DISPATCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -255,8 +290,9 @@ core::arch::global_asm!(
     "limine_ap_entry:",
     "    lock inc qword ptr [rip + AP_ALIVE]",
     /* The APs' Rust main (bounded per-CPU scheduler, then park).
-       Stack alignment per SysV before the call. No interrupts:
-       the per-AP timer tranche stays parked until instrumented. */
+       Stack alignment per SysV before the call. Interrupts stay OFF:
+       the per-AP timer needs a serial-safe design (a shared-UART
+       race was measured when the APs enabled interrupts). */
     "    and rsp, -16",
     "    xor edi, edi",
     "    call ap_main",
@@ -715,6 +751,11 @@ fn pvh_memmap() -> Option<(usize, u32)> {
 /// Picks the largest RAM (e820 type 1) region that starts above the
 /// kernel image, returning `(heap_base, pages)` capped to the bitmap.
 fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
+    let rsp: usize;
+    // SAFETY: RSP read, no side effects (read once, outside the loops).
+    unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack)) };
+    let stack_lo = rsp.saturating_sub(4 << 20);
+    let stack_hi = rsp.saturating_add(64 << 10);
     // Limine native: the memory map response is the source (entries
     // are physical; USABLE = 0; 24-byte entries { base, len, type }).
     if boot_protocol() == 4 {
@@ -796,6 +837,12 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
                 }
                 let start = (base as usize).max(min_phys).div_ceil(4096) * 4096;
                 if start >= end {
+                    continue;
+                }
+                // NEVER hand the heap the stack Limine gave us: an
+                // overlap silently eats return addresses. 4 MiB below
+                // RSP (the stack grows down), 64 KiB above.
+                if start < stack_hi && end > stack_lo {
                     continue;
                 }
                 let pages = (end - start) / 4096;
@@ -1063,12 +1110,16 @@ extern "C" fn timer_tick() {
             LAST_PROGRESS_VALUE.store(progress as u64, core::sync::atomic::Ordering::Relaxed);
             LAST_PROGRESS_TICKS.store(ticks_now as u64, core::sync::atomic::Ordering::Relaxed);
         }
-    } else if (ticks_now as u64) - last_t > 5000 && (ticks_now as u64) > 6000 {
-        // The boot stalled 5+ seconds: fire the proven 8042 reset.
-        // SAFETY: the 8042 keyboard-controller reset pulse (the
-        // machine reboots into CachyOS autonomously).
+    } else if (ticks_now as u64) - last_t > 120_000 && (ticks_now as u64) > 121_000 {
+        // The boot stalled 120+ s (the native NIC window can exceed
+        // 5 s), or an AP has sat mid-stub for 120 s: reset. CF9 FIRST
+        // (the 8042 pulse alone HANGS on this board -- measured),
+        // then the 8042.
+        // SAFETY: standard x86 reset ports, last resort.
         unsafe {
             let mut ports = RawPorts;
+            PortIo::out(&mut ports, 0xCF9, 0x02);
+            PortIo::out(&mut ports, 0xCF9, 0x06);
             PortIo::out(&mut ports, 0x64, 0xFE);
         }
     }
@@ -1378,6 +1429,23 @@ fn beacon(nic: &mut rtl8168::Nic, uart: &mut Serial<RawPorts>, tag: &str) -> boo
 }
 
 /// Writes `v` as 8 lowercase hex digits into `buf`, returns 8.
+fn push_hex2(buf: &mut [u8], v: u8) -> usize {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let hi = HEX.get((v >> 4) as usize).copied().unwrap_or(b'?');
+    let lo = HEX.get((v & 0xF) as usize).copied().unwrap_or(b'?');
+    if buf.len() < 2 {
+        return 0;
+    }
+    if let Some(pair) = buf.get_mut(..2) {
+        if let [a, b] = pair {
+            *a = hi;
+            *b = lo;
+            return 2;
+        }
+    }
+    0
+}
+
 fn push_hex32(buf: &mut [u8], v: u32) -> usize {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut n = 0usize;
