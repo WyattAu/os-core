@@ -18,6 +18,7 @@ pub mod fix;
 pub mod gates;
 pub mod gateway;
 pub mod intent;
+pub mod order_state;
 pub mod ouch;
 pub mod session;
 pub mod wire;
