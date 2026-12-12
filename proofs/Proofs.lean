@@ -440,6 +440,45 @@ theorem store_last_ts_monotonic (last ts : Nat) :
 matches an asserted case in `crates/*/tests/refinement.rs`. -/
 example : wire_cqe_phase (1 + 0 * 65536) = 0 := by decide
 example : wire_cqe_phase (2 + 1 * 65536) = 1 := by decide
+/-! ## Order-entry gates (omni-order, ADR-0025, REQ-OS-009) -/
+
+/-- Mirror of the dedupe window: the newest `cap` accepted ids (the
+list is newest-first, exactly the ring's overwrite order). -/
+def dedupe_seen (l : List Nat) (cap id : Nat) : Bool :=
+  decide (id ∈ l.take cap)
+
+/-- Theorem of record: no false positive -- an id reported as a
+duplicate WAS accepted before (soundness: the safety property). -/
+theorem dedupe_seen_sound (l : List Nat) (cap id : Nat)
+    (h : dedupe_seen l cap id = true) : id ∈ l := by
+  unfold dedupe_seen at h
+  exact List.mem_of_mem_take (of_decide_eq_true h)
+
+/-- Theorem of record: no false negative inside the window -- while
+the accepted history fits in the capacity, every accepted id is
+still reported (completeness). -/
+theorem dedupe_seen_complete (l : List Nat) (cap id : Nat)
+    (hlen : l.length ≤ cap) (h : id ∈ l) : dedupe_seen l cap id = true := by
+  unfold dedupe_seen
+  rw [List.take_of_length_le hlen]
+  exact decide_eq_true h
+
+/-- The collar comparison's operands fit in u128 for any u64 price
+and any u32 bps: the Rust casts are exact, never narrowing. -/
+theorem collar_products_fit_u128 :
+    (2 ^ 64 - 1) * 10000 < 2 ^ 128 ∧ (2 ^ 64 - 1) * (2 ^ 32 - 1) < 2 ^ 128 := by
+  constructor <;> decide
+
+/-- Mirror of the rate window's counter step. -/
+def rate_step (count max : Nat) : Nat :=
+  if count < max then count + 1 else count
+
+/-- Theorem of record: from a counter within its maximum, the step
+keeps it within the maximum (the invariant the Rust gate maintains). -/
+theorem rate_step_bounded (c m : Nat) (hc : c ≤ m) : rate_step c m ≤ m := by
+  unfold rate_step
+  split <;> omega
+
 example : wire_create_q_cdw10 1 63 &&& 65535 = 1 := by decide
 example : wire_create_q_cdw10 1 63 >>> 16 = 63 := by decide
 example : spsc_slot 9 8 = 1 := by decide
@@ -459,4 +498,12 @@ example : ¬cap_contains 0 8 8 := by decide
 #print axioms heap_page_aligned_mirror
 #print axioms spsc_inflight_distinct
 #print axioms heap_page_range_mirror
+example : dedupe_seen [2, 1] 2 1 = true := by decide
+example : dedupe_seen [2, 1] 1 1 = false := by decide
+example : rate_step 2 2 = 2 := by decide
+example : rate_step 1 2 = 2 := by decide
 #print axioms cap_contains_mirror
+#print axioms dedupe_seen_sound
+#print axioms dedupe_seen_complete
+#print axioms collar_products_fit_u128
+#print axioms rate_step_bounded
