@@ -952,3 +952,21 @@ integration tests, clippy-clean under the estate's pedantic posture.
 Next in this tranche: the session layer (heartbeats, seq gap
 handling) on the omni-service seam, and the venue simulator fixture
 for the wire path.
+
+## 2026-12-12 I — the APs RUN: per-CPU cooperative schedulers on silicon
+
+The AP stub now calls `ap_main` (Rust) instead of parking: each AP runs
+its OWN `Scheduler` for a bounded 10,000 rounds on its Limine-provided
+stack, then parks. Hardware measurement (serial, one-shot cycle):
+
+    AP SCHED dispatched=00007530
+    RX: ... cpus=4 aps=3 perap=0 apdisp=30000
+
+apdisp=30000 = 3 APs x 10,000 dispatches: all three APs executed the
+scheduler to completion on the i5-7400. The native QEMU gate now runs
+`-smp 4` and ASSERTS the AP dispatch line, so the AP path is
+gate-covered, not hardware-only.
+
+Still parked: the per-AP LAPIC timer (`perap=0`). It returns with an
+AP heartbeat instrument + a stall check that survives a CLI'd path
+(the two things missing when it wedged the board).
