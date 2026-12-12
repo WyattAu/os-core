@@ -142,6 +142,7 @@ grep -aq "OMNIOSK NVME WRITE PASS (scratch)" "$log" \
     || fail "scratch write smoke failed"
 grep -aq "CMOS: markers written" "$log" || fail "CMOS markers not written"
 grep -aq "AP SCHED dispatched=" "$log" || fail "the AP schedulers never ran"
+grep -aq "PIPE PASS n=00000018" "$log" || fail "the AP pipeline did not decode all 24 frames in order"
 grep -aq "AP TRACE t=21212100" "$log" || fail "the AP trace beacon did not show all APs parked"
 for k in 0 1 2; do
     grep -aq "AP$k dec=00000008" "$log" || fail "AP$k decoded the wrong frame count"
