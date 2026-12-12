@@ -104,6 +104,7 @@ trap 'rm -f "$log"' EXIT
 
 set +e
 timeout 120 qemu-system-x86_64 \
+    -smp 4 \
     -m 512 \
     -drive if=pflash,format=raw,file="$OVMF",readonly=on \
     -drive if=pflash,format=raw,file=tests/limine-native-vars.fd \
