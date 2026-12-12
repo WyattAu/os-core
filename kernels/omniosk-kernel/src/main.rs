@@ -85,10 +85,19 @@ pub static AP_ALIVE: core::sync::atomic::AtomicU64 =
 pub static AP_DISPATCH: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
-/// The AP stub's per-AP step markers: 0x10 claimed, 0x11 LAPIC base
-/// read, 0x12 LAPIC enabled, 0x13 SVR written, 0x14 timer LVT written,
-/// 0x15 count written, 0x16 sti (parked in hlt). Written from asm,
-/// read with relaxed loads.
+/// The BSP's LAPIC id (from the MP response), so a fault handler can
+/// tell which CPU it runs on without touching the shared UART.
+#[no_mangle]
+pub static BSP_LAPIC_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// An AP's fault vector, recorded in memory (APs never print: the UART
+/// is shared with the BSP and a fault gate that writes it corrupts the
+/// BSP's log, then machine_exit resets the board -- measured).
+#[no_mangle]
+pub static AP_FAULT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The AP stub's per-AP step markers: 0x10 claimed, ..., 0x16 sti
+/// (parked in hlt). Written from asm, read with relaxed loads.
 #[no_mangle]
 pub static AP_TRACE: [core::sync::atomic::AtomicU8; 4] =
     [const { core::sync::atomic::AtomicU8::new(0) }; 4];
@@ -96,10 +105,6 @@ pub static AP_TRACE: [core::sync::atomic::AtomicU8; 4] =
 /// The AP slot claim: `lock xadd` hands each AP its trace index.
 #[no_mangle]
 pub static AP_CLAIM: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// The AP timer ISR fired at least once.
-#[no_mangle]
-pub static AP_ISR_HIT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// Reads one AP's trace marker.
 fn ap_trace(i: usize) -> u8 {
@@ -111,13 +116,10 @@ fn ap_trace(i: usize) -> u8 {
 
 /// True when every claimed AP reached the parked state (0x16).
 fn aps_parked() -> bool {
-    for i in 0..4 {
+    (0..4).all(|i| {
         let t = ap_trace(i);
-        if t != 0 && t < 0x16 {
-            return false;
-        }
-    }
-    true
+        t == 0 || t >= 0x16
+    })
 }
 
 /// One AP scheduling task: bump the dispatch counter and stay queued.
@@ -268,7 +270,15 @@ core::arch::global_asm!(
     ".global ap_timer_isr",
     /* The APs' LAPIC timer ISR (vector 0x51): bump the per-AP tick
        counter, EOI the LAPIC, return. */
+    "spurious_isr:",
+    "    iretq",
     "ap_timer_isr:",
+    /* Register-preserving: an ISR that clobbers rax/rcx/rdx/r8 corrupts
+       whatever it interrupted (measured class). */
+    "    push rax",
+    "    push rcx",
+    "    push rdx",
+    "    push r8",
     "    lock inc qword ptr [rip + PERAP_TICKS]",
     "    mov ecx, 0x1B",
     "    rdmsr",
@@ -277,6 +287,10 @@ core::arch::global_asm!(
     "    movabs r8, 0xfffff000",
     "    and rax, r8",
     "    mov dword ptr [rax + 0xB0], 0",
+    "    pop r8",
+    "    pop rdx",
+    "    pop rcx",
+    "    pop rax",
     "    iretq",
 );
 
@@ -290,9 +304,10 @@ core::arch::global_asm!(
     "limine_ap_entry:",
     "    lock inc qword ptr [rip + AP_ALIVE]",
     /* The APs' Rust main (bounded per-CPU scheduler, then park).
-       Stack alignment per SysV before the call. Interrupts stay OFF:
-       the per-AP timer needs a serial-safe design (a shared-UART
-       race was measured when the APs enabled interrupts). */
+       Interrupts stay OFF: the per-AP timer needs its own
+       instrumented investigation (AP interrupts break the boot in
+       QEMU even with register-preserving ISRs, a spurious gate, and
+       memory-only AP fault containment). */
     "    and rsp, -16",
     "    xor edi, edi",
     "    call ap_main",
@@ -666,6 +681,8 @@ extern "C" {
     static limine_ap_entry: u8;
     /// The AP-side LAPIC timer ISR (asm): per-AP ticks + EOI.
     static ap_timer_isr: u8;
+    /// The spurious-interrupt gate (vector 0xFF): a bare iretq.
+    static spurious_isr: u8;
     /// Written by the trampoline: ESI at the PVH 32-bit entry, i.e. the
     /// physical address of the `hvm_start_info` struct.
     static pvh_info_ptr: u32;
@@ -1110,7 +1127,11 @@ extern "C" fn timer_tick() {
             LAST_PROGRESS_VALUE.store(progress as u64, core::sync::atomic::Ordering::Relaxed);
             LAST_PROGRESS_TICKS.store(ticks_now as u64, core::sync::atomic::Ordering::Relaxed);
         }
-    } else if (ticks_now as u64) - last_t > 120_000 && (ticks_now as u64) > 121_000 {
+    } else if ((ticks_now as u64) - last_t > 120_000 && (ticks_now as u64) > 121_000)
+        || (AP_ALIVE.load(core::sync::atomic::Ordering::Relaxed) > 0
+            && !aps_parked()
+            && ticks_now > 121_000)
+    {
         // The boot stalled 120+ s (the native NIC window can exceed
         // 5 s), or an AP has sat mid-stub for 120 s: reset. CF9 FIRST
         // (the 8042 pulse alone HANGS on this board -- measured),
@@ -1132,6 +1153,22 @@ extern "C" fn timer_tick() {
 /// it as a hard failure — loud, by design.
 #[no_mangle]
 extern "C" fn fault_tick(vector: usize) -> ! {
+    // An AP must never touch the shared UART nor reset the machine:
+    // record the vector in memory and park THIS AP (the BSP carries on).
+    let lapic_id = unsafe {
+        let mut lo: u32;
+        let mut hi: u32;
+        core::arch::asm!("rdmsr", in("ecx") 0x1B, out("eax") lo, out("edx") hi, options(nomem));
+        let base = (u64::from(hi) << 32 | u64::from(lo)) & 0x0000_0000_ffff_f000;
+        ((base + 0x20) as *const u32).read_volatile() >> 24
+    };
+    if lapic_id != BSP_LAPIC_ID.load(core::sync::atomic::Ordering::Relaxed) {
+        AP_FAULT.store(vector as u32, core::sync::atomic::Ordering::Relaxed);
+        loop {
+            // SAFETY: parking one AP forever, interrupts off.
+            unsafe { core::arch::asm!("cli", "hlt") };
+        }
+    }
     let mut ports = RawPorts;
     let mut uart = Serial::new(RawPorts, COM1);
     uart.write_str("\nFAULT vec=");
@@ -2007,6 +2044,10 @@ fn timer_start() {
         // SAFETY: asm-defined extern static, read-only address take.
         let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
         idt_set(0x51, ap_isr as *const () as usize);
+        // The AP SVR routes spurious interrupts to 0xFF: its gate must
+        // exist (an AP #GP there used to reach the shared-UART fault
+        // gate, then reset the board).
+        idt_set(0xFF, unsafe { core::ptr::addr_of!(spurious_isr) } as usize);
     }
     // SAFETY: IDT is a static owned by the boot thread before `sti`.
     unsafe {
@@ -2523,6 +2564,7 @@ extern "C" fn kernel_main() -> ! {
         wdt_arm(&mut ports);
         wdt_diag(&mut ports, 0xCC);
         if let Some((cpus_arr, count, bsp)) = limine::mp_cpus() {
+            BSP_LAPIC_ID.store(bsp, core::sync::atomic::Ordering::Relaxed);
             let entry = core::ptr::addr_of!(limine_ap_entry) as *const () as u64;
             for i in 0..count as usize {
                 // SAFETY: pointer-array element, read-only.
