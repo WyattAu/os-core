@@ -29,6 +29,13 @@
 //!
 //! Field names ARE the method names (no case conversion in a declarative
 //! macro): write them lowercase to read like methods.
+//!
+//! Next rung (measured, 2026-12): the kernel's RTL8168 driver runs
+//! entirely on I/O-PORT accesses (the MMIO BAR is detected but never
+//! read), with mixed register widths (u8 ChipCmd, u16 IMR, u32 ring
+//! bases). Adopting the DSL there needs a `port_block!` variant over
+//! [`crate::serial::PortIo`], explicit accessor names (a declarative
+//! macro cannot synthesize `set_$field`), and width tokens.
 
 /// Declares an MMIO register block.
 ///

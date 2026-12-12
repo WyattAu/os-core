@@ -970,3 +970,12 @@ gate-covered, not hardware-only.
 Still parked: the per-AP LAPIC timer (`perap=0`). It returns with an
 AP heartbeat instrument + a stall check that survives a CLI'd path
 (the two things missing when it wedged the board).
+
+## 2026-12-12 II - K6 first rung + the adoption finding
+
+`reg_block!` landed in `omniosk` (declarative register DSL, zero new
+deps, doc-tested). The planned adoption in the RTL8168 driver measured
+a design gap: that driver is I/O-PORT based (the MMIO BAR is only
+printed), with mixed widths, so the next rung is `port_block!` over
+`PortIo` with explicit accessor names and width tokens - documented
+in the DSL's module docs, not forced.
