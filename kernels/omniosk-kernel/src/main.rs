@@ -132,13 +132,22 @@ fn ap_task(_: &mut TaskCtx) -> TaskFlow {
 /// a bounded number of rounds, then parks. Per-CPU by construction:
 /// the Scheduler lives on the AP's Limine-provided stack.
 #[no_mangle]
-extern "C" fn ap_main(_lapic_id: u64) -> ! {
+extern "C" fn ap_main(ap_index: u64) -> ! {
+    use core::sync::atomic::Ordering;
+    let idx = (ap_index as usize) % 4;
+    let mark = |v: u8| {
+        if let Some(s) = AP_TRACE.get(idx) {
+            s.store(v, Ordering::Relaxed);
+        }
+    };
     let mut sched: Scheduler<2> = Scheduler::new();
     if sched.spawn("ap", ap_task).is_ok() {
         for _ in 0..10_000 {
             sched.tick();
         }
     }
+    mark(0x20); // the scheduler round completed
+    mark(0x21); // parked
     loop {
         // SAFETY: parking forever with interrupts disabled.
         unsafe { core::arch::asm!("cli", "hlt") };
@@ -303,14 +312,23 @@ core::arch::global_asm!(
     ".global limine_ap_entry",
     "limine_ap_entry:",
     "    lock inc qword ptr [rip + AP_ALIVE]",
-    /* The APs' Rust main (bounded per-CPU scheduler, then park).
-       Interrupts stay OFF: the per-AP timer needs its own
-       instrumented investigation (AP interrupts break the boot in
-       QEMU even with register-preserving ISRs, a spurious gate, and
-       memory-only AP fault containment). */
+    /* Claim a trace slot (r12 = index, r13 = trace base; both
+       callee-saved), mark, and hand the index to the Rust main.
+       Stack alignment per SysV before the call. Interrupts stay OFF:
+       the per-AP timer needs its own instrumented investigation (AP
+       interrupts break the boot in QEMU even with
+       register-preserving ISRs, a spurious gate, and memory-only AP
+       fault containment). */
+    "    mov ecx, 1",
+    "    lock xadd dword ptr [rip + AP_CLAIM], ecx",
+    "    and ecx, 3",
+    "    mov r12d, ecx",
+    "    lea r13, [rip + AP_TRACE]",
+    "    mov byte ptr [r13 + r12], 0x10",
     "    and rsp, -16",
-    "    xor edi, edi",
+    "    mov edi, r12d",
     "    call ap_main",
+    "    mov byte ptr [r13 + r12], 0xFF",
     "1:",
     "    cli",
     "    hlt",
@@ -2580,6 +2598,31 @@ extern "C" fn kernel_main() -> ! {
                 limine::mp_publish_goto(mi, entry);
             }
         }
+        // AP trace beacon: bounded wait for the park marker, then
+        // the four per-AP bytes on the wire (the instrument that names
+        // a stuck AP step without a screen).
+        let mut waited = 0u64;
+        loop {
+            let claimed = u64::from(AP_CLAIM.load(core::sync::atomic::Ordering::Relaxed));
+            let done = (0..4)
+                .filter(|k| ap_trace(*k) >= 0x20)
+                .count() as u64;
+            if claimed >= aps_expected as u64 && done >= claimed {
+                break;
+            }
+            waited += 1;
+            if waited > 200_000_000 {
+                break; // bounded: the beacon reports whatever arrived
+            }
+            core::hint::spin_loop();
+        }
+        uart.write_str("AP TRACE t=");
+        for k in 0..4 {
+            let mut b = [0u8; 2];
+            let n = push_hex2(&mut b, ap_trace(k));
+            uart.write_str(core::str::from_utf8(&b[..n]).unwrap_or("??"));
+        }
+        uart.write_str("\n");
         CPU_COUNT.store(cpus, core::sync::atomic::Ordering::Relaxed);
         uart.write_str("LIMINE4 OK cpus=");
         write_hex32(&mut uart, cpus as u32);
