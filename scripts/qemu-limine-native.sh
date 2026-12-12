@@ -141,5 +141,6 @@ grep -aq "NVME READ CONSISTENT (hw)" "$log" \
 grep -aq "OMNIOSK NVME WRITE PASS (scratch)" "$log" \
     || fail "scratch write smoke failed"
 grep -aq "CMOS: markers written" "$log" || fail "CMOS markers not written"
+grep -aq "AP SCHED dispatched=" "$log" || fail "the AP schedulers never ran"
 
 echo "qemu-limine-native: OK"

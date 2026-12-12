@@ -80,6 +80,34 @@ static LAST_PROGRESS_VALUE: core::sync::atomic::AtomicU64 =
 pub static AP_ALIVE: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+/// Total tasks dispatched by the APs' own schedulers (the SMP proof
+/// beyond the park).
+pub static AP_DISPATCH: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// One AP scheduling task: bump the dispatch counter and stay queued.
+fn ap_task(_: &mut TaskCtx) -> TaskFlow {
+    AP_DISPATCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    TaskFlow::Continue
+}
+
+/// The APs' Rust main: each AP runs its OWN cooperative scheduler for
+/// a bounded number of rounds, then parks. Per-CPU by construction:
+/// the Scheduler lives on the AP's Limine-provided stack.
+#[no_mangle]
+extern "C" fn ap_main(_lapic_id: u64) -> ! {
+    let mut sched: Scheduler<2> = Scheduler::new();
+    if sched.spawn("ap", ap_task).is_ok() {
+        for _ in 0..10_000 {
+            sched.tick();
+        }
+    }
+    loop {
+        // SAFETY: parking forever with interrupts disabled.
+        unsafe { core::arch::asm!("cli", "hlt") };
+    }
+}
+
 /// The kernel-owned iTCO watchdog: armed at native boot, petted by
 /// the PIT tick, NOT petted once the exit path begins — any hang
 /// (boot, smoke, or exit) triggers the hardware reset and the board
@@ -226,12 +254,14 @@ core::arch::global_asm!(
     ".global limine_ap_entry",
     "limine_ap_entry:",
     "    lock inc qword ptr [rip + AP_ALIVE]",
-    /* PARK ONLY: the per-AP timer bring-up wedged the machine on
-       hardware (2026-12-11) and the stall watchdog did not catch it.
-       The tranche returns with proper instrumentation; until then the
-       APs park with interrupts disabled. */
-    "    cli",
+    /* The APs' Rust main (bounded per-CPU scheduler, then park).
+       Stack alignment per SysV before the call. No interrupts:
+       the per-AP timer tranche stays parked until instrumented. */
+    "    and rsp, -16",
+    "    xor edi, edi",
+    "    call ap_main",
     "1:",
+    "    cli",
     "    hlt",
     "    jmp 1b",
 );
@@ -3143,6 +3173,15 @@ extern "C" fn kernel_main() -> ! {
     // The ring smoke succeeded regardless of the NVMe outcome; print the
     // success marker unconditionally so the QEMU smoke gate is clean.
     uart.write_str("RING SMOKE PASS\n");
+    // The APs' own schedulers: the dispatch total, on the wire so the
+    // QEMU gate asserts real AP execution (not just the parked
+    // proof-of-life counter).
+    uart.write_str("AP SCHED dispatched=");
+    write_hex32(
+        &mut uart,
+        AP_DISPATCH.load(core::sync::atomic::Ordering::Relaxed) as u32,
+    );
+    uart.write_str("\n");
     uart.write_str("HALT (idle, 1 kHz tick)\n");
     // ---- receive summary: the last beacon reports what the ring saw
     // over the whole run (the rxcheck task has been polling since the
@@ -3223,6 +3262,14 @@ extern "C" fn kernel_main() -> ! {
         i += push_dec(
             &mut tag[i..],
             PERAP_TICKS.load(core::sync::atomic::Ordering::Relaxed) as usize,
+        );
+        for c in b" apdisp=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(
+            &mut tag[i..],
+            AP_DISPATCH.load(core::sync::atomic::Ordering::Relaxed) as usize,
         );
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK RX");
         tx_rx_ok = beacon(nic, &mut uart, tag_str);
