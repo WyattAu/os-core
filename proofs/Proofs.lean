@@ -498,6 +498,57 @@ example : ¬cap_contains 0 8 8 := by decide
 #print axioms heap_page_aligned_mirror
 #print axioms spsc_inflight_distinct
 #print axioms heap_page_range_mirror
+/-! ## Order lifecycle (omni-order, ADR-0025, REQ-OS-009) -/
+
+/-- The book's state mirror. -/
+inductive OState where
+  | pending
+  | live
+  | partFill
+  | filled
+  | cancelled
+  | rejected
+  deriving DecidableEq, Repr
+
+/-- A venue event mirror. -/
+inductive OEvent where
+  | ack
+  | fill (q : Nat)
+  | cancelled
+  | rejected
+  deriving DecidableEq, Repr
+
+/-- Terminal states never change again. -/
+def OState.terminal : OState → Bool
+  | .filled | .cancelled | .rejected => true
+  | _ => false
+
+/-- The lifecycle step mirror: `none` = refused, `some (state, cum)`. -/
+def step (qty cum : Nat) : OState → OEvent → Option (OState × Nat)
+  | s, .fill q =>
+      if s.terminal then none
+      else if q ≤ qty - cum then some (if cum + q = qty then .filled else .partFill, cum + q)
+      else none
+  | .pending, .ack => some (.live, cum)
+  | s, .cancelled => if s.terminal then none else some (.cancelled, cum)
+  | s, .rejected => if s.terminal then none else some (.rejected, cum)
+  | _, .ack => none
+
+/-- Theorem of record: a terminal order absorbs every event. -/
+theorem terminal_absorbs (qty cum : Nat) (s : OState) (e : OEvent) (h : s.terminal = true) :
+    step qty cum s e = none := by
+  cases s <;> cases e <;> simp [OState.terminal, step] at h ⊢
+
+/-- Theorem of record: a fill never exceeds the order. -/
+theorem fill_bounded (qty cum q : Nat) (hc : cum ≤ qty) (h : q ≤ qty - cum) : cum + q ≤ qty := by omega
+
+/-- Theorem of record: leaves decompose the quantity exactly. -/
+theorem leaves_decomp (qty cum : Nat) (h : cum ≤ qty) : cum + (qty - cum) = qty := by omega
+
+/-- Theorem of record: a full fill is exactly cum = qty. -/
+theorem full_fill_iff (qty cum q : Nat) (hc : cum ≤ qty) (hq : q ≤ qty - cum) :
+    cum + q = qty ↔ q = qty - cum := by omega
+
 example : dedupe_seen [2, 1] 2 1 = true := by decide
 example : dedupe_seen [2, 1] 1 1 = false := by decide
 example : rate_step 2 2 = 2 := by decide
@@ -507,3 +558,7 @@ example : rate_step 1 2 = 2 := by decide
 #print axioms dedupe_seen_complete
 #print axioms collar_products_fit_u128
 #print axioms rate_step_bounded
+#print axioms terminal_absorbs
+#print axioms fill_bounded
+#print axioms leaves_decomp
+#print axioms full_fill_iff
