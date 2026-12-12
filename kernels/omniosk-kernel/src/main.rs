@@ -116,9 +116,11 @@ fn ap_trace(i: usize) -> u8 {
 
 /// True when every claimed AP reached the parked state (0x16).
 fn aps_parked() -> bool {
+    // The park marker is exactly 0x21: the trace values are states,
+    // not a monotonic scale (0x31 = mid-drain sorts above it).
     (0..4).all(|i| {
         let t = ap_trace(i);
-        t == 0 || t >= 0x16
+        t == 0 || t == 0x21
     })
 }
 
@@ -131,6 +133,54 @@ fn ap_task(_: &mut TaskCtx) -> TaskFlow {
 /// The APs' Rust main: each AP runs its OWN cooperative scheduler for
 /// a bounded number of rounds, then parks. Per-CPU by construction:
 /// the Scheduler lives on the AP's Limine-provided stack.
+/// The multi-core decode (S7): per-AP SPSC work rings (BSP producer,
+/// AP consumer), the frame pool the slots index, and per-AP success
+/// counters. The BSP fills them BEFORE the AP publish (sole-writer
+/// ordering); the APs read after.
+static mut AP_RIN: [Option<SpscRing<8>>; 3] = [const { None }; 3];
+static mut AP_FRAME_POOL: [[u8; 40]; 32] = [[0; 40]; 32];
+/// Successful SBE decodes per AP.
+#[no_mangle]
+pub static AP_DECODE: [core::sync::atomic::AtomicU64; 3] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 3];
+/// Set by the BSP once every injected frame is decoded (or the wait
+/// expired): the APs stop draining.
+#[no_mangle]
+pub static AP_STOP: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Frames injected for the multi-core decode.
+const AP_WORK: usize = 24;
+
+/// Fills the frame pool with VALID SBE tick frames and queues them on
+/// the per-AP rings (round-robin). Runs on the BSP before the publish.
+fn ap_decode_setup() {
+    // SAFETY: boot thread, before the APs are published: sole writer.
+    unsafe {
+        let pool = &mut *core::ptr::addr_of_mut!(AP_FRAME_POOL);
+        for (s, f) in pool.iter_mut().enumerate().take(AP_WORK) {
+            f[0..2].copy_from_slice(&32u16.to_le_bytes()); // block length
+            f[2..4].copy_from_slice(&omni_md::TICK_TEMPLATE_ID.to_le_bytes());
+            f[4..6].copy_from_slice(&omni_md::TICK_SCHEMA_ID.to_le_bytes());
+            f[8..12].copy_from_slice(&(s as u32).to_le_bytes()); // instrument
+            f[12..16].copy_from_slice(&1u32.to_le_bytes()); // flags
+            f[16..24].copy_from_slice(&(4_295_032_500u64 + s as u64).to_le_bytes());
+            f[24..32].copy_from_slice(&4_295_033_000u64.to_le_bytes());
+            f[32..40].copy_from_slice(&(1_700_000_000_000_000_000u64 + s as u64).to_le_bytes());
+        }
+        let rings = &mut *core::ptr::addr_of_mut!(AP_RIN);
+        for r in rings.iter_mut() {
+            *r = Some(SpscRing::new());
+        }
+        for s in 0..AP_WORK {
+            if let Some(r) = rings[s % 3].as_ref() {
+                let _ = r.try_push(s as u64);
+            }
+        }
+    }
+    AP_STOP.store(false, core::sync::atomic::Ordering::Relaxed);
+}
+
 #[no_mangle]
 extern "C" fn ap_main(ap_index: u64) -> ! {
     use core::sync::atomic::Ordering;
@@ -147,6 +197,42 @@ extern "C" fn ap_main(ap_index: u64) -> ! {
         }
     }
     mark(0x20); // the scheduler round completed
+    // The multi-core decode: drain this AP's ring until the BSP says
+    // stop (bounded spins: the BSP always stops us).
+    // SAFETY: static mut, written before the publish; sole consumer.
+    let ring = unsafe { (*core::ptr::addr_of!(AP_RIN))[idx % 3].as_ref() };
+    if let Some(ring) = ring {
+        mark(0x30); // the decode loop entered
+        let mut spins = 0u64;
+        loop {
+            if AP_STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(slot) = ring.try_pop() {
+                // SAFETY: the pool is written before the publish only.
+                let ok = unsafe {
+                    (*core::ptr::addr_of!(AP_FRAME_POOL))
+                        .get(slot as usize)
+                        .and_then(|f| omni_md::frame_to_tick(&f[..]))
+                        .is_some()
+                };
+                if ok {
+                    if let Some(c) = AP_DECODE.get(idx % 3) {
+                        c.fetch_add(1, Ordering::Relaxed);
+                    }
+                    mark(0x31); // at least one decode succeeded
+                }
+                spins = 0;
+            } else {
+                spins += 1;
+                if spins > 200_000_000 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
+        mark(0x32); // the decode loop exited
+    }
     mark(0x21); // parked
     loop {
         // SAFETY: parking forever with interrupts disabled.
@@ -2555,6 +2641,7 @@ extern "C" fn kernel_main() -> ! {
         // SAFETY: asm-defined extern static, read-only address take.
         let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
         idt_set(0x51, ap_isr as *const () as usize);
+        ap_decode_setup();
         // The IDT must be LIVE before any AP can take an interrupt:
         // the stub lidt's IDT_DESC, whose base was previously set
         // only in timer_start (later) — an AP tick through a garbage
@@ -2615,6 +2702,45 @@ extern "C" fn kernel_main() -> ! {
                 break; // bounded: the beacon reports whatever arrived
             }
             core::hint::spin_loop();
+        }
+        // Wait (hard-bounded) for the APs' decodes, stop them, report.
+        let mut dwait = 0u64;
+        loop {
+            let done: u64 = AP_DECODE
+                .iter()
+                .map(|c| c.load(core::sync::atomic::Ordering::Relaxed))
+                .sum();
+            if done >= AP_WORK as u64 || dwait > 200_000_000 {
+                break;
+            }
+            dwait += 1;
+            core::hint::spin_loop();
+        }
+        AP_STOP.store(true, core::sync::atomic::Ordering::Relaxed);
+        // Bounded wait for the APs to leave the drain loop, so the
+        // trace below shows the settled state.
+        let mut pwait = 0u64;
+        while pwait < 100_000_000 {
+            let claimed = u64::from(AP_CLAIM.load(core::sync::atomic::Ordering::Relaxed));
+            let parked = (0..4)
+                .filter(|k| ap_trace(*k) == 0x21)
+                .count() as u64;
+            if parked >= claimed {
+                break;
+            }
+            pwait += 1;
+            core::hint::spin_loop();
+        }
+        for (k, c) in AP_DECODE.iter().enumerate() {
+            uart.write_str("AP");
+            let mut nb = [b'0'];
+            if let Some(b) = nb.get_mut(0) {
+                *b += k as u8;
+            }
+            uart.write_str(core::str::from_utf8(&nb).unwrap_or("?"));
+            uart.write_str(" dec=");
+            write_hex32(&mut uart, c.load(core::sync::atomic::Ordering::Relaxed) as u32);
+            uart.write_str("\n");
         }
         uart.write_str("AP TRACE t=");
         for k in 0..4 {

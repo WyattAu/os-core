@@ -143,5 +143,8 @@ grep -aq "OMNIOSK NVME WRITE PASS (scratch)" "$log" \
 grep -aq "CMOS: markers written" "$log" || fail "CMOS markers not written"
 grep -aq "AP SCHED dispatched=" "$log" || fail "the AP schedulers never ran"
 grep -aq "AP TRACE t=21212100" "$log" || fail "the AP trace beacon did not show all APs parked"
+for k in 0 1 2; do
+    grep -aq "AP$k dec=00000008" "$log" || fail "AP$k decoded the wrong frame count"
+done
 
 echo "qemu-limine-native: OK"
