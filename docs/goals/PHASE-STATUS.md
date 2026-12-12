@@ -979,3 +979,17 @@ a design gap: that driver is I/O-PORT based (the MMIO BAR is only
 printed), with mixed widths, so the next rung is `port_block!` over
 `PortIo` with explicit accessor names and width tokens - documented
 in the DSL's module docs, not forced.
+
+## 2026-12-12 III - S7 multi-core decode: attempted, banked, parked
+
+The feed demo across cores (per-AP SPSC work rings, a synthetic SBE
+frame pool, per-AP decode counters, a bounded BSP wait) was
+implemented and gated, but the native QEMU gate hung after the first
+LIMINE4 print with no AP-side serial evidence to name the cause (the
+AP path has no serial-safe visibility; the AP fault gate is
+memory-only by design). The work is banked as
+docs/design/s7-multicore-decode-wip.patch and the tree restored to the
+proven build (10eaf67e). Next session for this item: the AP trace
+beacon FIRST (per-AP markers into the RX tag), then the decode
+pipeline - the same instrument-before-fix rule that named the wdt_arm
+freeze.
