@@ -71,3 +71,87 @@ pub fn emit_port(block: &RegBlock<'_>, name: &str, out: &mut impl Write) -> Resu
     writeln!(out, "}}").map_err(|_| DslError::Shape)?;
     Ok(())
 }
+
+/// Emits the block as a Verilog register-file module: one storage flop
+/// per field (width-matched), a write port (`we`, `addr`, `wdata`) and a
+/// read port (`addr` -> `rdata`). The address space is the block's
+/// validated 256-byte window.
+///
+/// # Errors
+/// A writer failure mapped to [`DslError::Shape`].
+pub fn emit_verilog(
+    block: &RegBlock<'_>,
+    name: &str,
+    out: &mut impl Write,
+) -> Result<(), DslError> {
+    let w = |r: core::fmt::Result| r.map_err(|_| DslError::Shape);
+    w(writeln!(out, "// generated from the register description"))?;
+    w(writeln!(out, "module {name} ("))?;
+    w(writeln!(out, "  input  wire        clk,"))?;
+    w(writeln!(out, "  input  wire        rst,"))?;
+    w(writeln!(out, "  input  wire        we,"))?;
+    w(writeln!(out, "  input  wire [7:0]   addr,"))?;
+    w(writeln!(out, "  input  wire [31:0]  wdata,"))?;
+    w(writeln!(out, "  output reg  [31:0]  rdata"))?;
+    w(writeln!(out, ");"))?;
+    for f in block.fields.iter().flatten() {
+        let range = match f.width {
+            Width::U8 => "[7:0]",
+            Width::U16 => "[15:0]",
+            Width::U32 => "[31:0]",
+        };
+        w(writeln!(out, "  reg {range:<8} reg_{};", f.name))?;
+    }
+    w(writeln!(out, "  always @(posedge clk) begin"))?;
+    w(writeln!(out, "    if (rst) begin"))?;
+    for f in block.fields.iter().flatten() {
+        w(writeln!(out, "      reg_{} <= 0;", f.name))?;
+    }
+    w(writeln!(out, "    end else if (we) begin"))?;
+    w(writeln!(out, "      case (addr)"))?;
+    for f in block.fields.iter().flatten() {
+        let sel = match f.width {
+            Width::U8 => "wdata[7:0]",
+            Width::U16 => "wdata[15:0]",
+            Width::U32 => "wdata",
+        };
+        w(writeln!(
+            out,
+            "        8'h{:02x}: reg_{} <= {sel};",
+            f.offset, f.name
+        ))?;
+    }
+    w(writeln!(out, "        default: ;"))?;
+    w(writeln!(out, "      endcase"))?;
+    w(writeln!(out, "    end"))?;
+    w(writeln!(out, "  end"))?;
+    w(writeln!(out, "  always @(*) begin"))?;
+    w(writeln!(out, "    rdata = 32'h0;"))?;
+    w(writeln!(out, "    case (addr)"))?;
+    for f in block.fields.iter().flatten() {
+        let pad = match f.width {
+            Width::U8 => "{24'h0, reg_",
+            Width::U16 => "{16'h0, reg_",
+            Width::U32 => "{0'h0, reg_",
+        };
+        if f.width == Width::U32 {
+            w(writeln!(
+                out,
+                "      8'h{:02x}: rdata = reg_{};",
+                f.offset, f.name
+            ))?;
+        } else {
+            w(writeln!(
+                out,
+                "      8'h{:02x}: rdata = {pad}{name}}};",
+                f.offset,
+                name = f.name
+            ))?;
+        }
+    }
+    w(writeln!(out, "      default: rdata = 32'h0;"))?;
+    w(writeln!(out, "    endcase"))?;
+    w(writeln!(out, "  end"))?;
+    w(writeln!(out, "endmodule"))?;
+    Ok(())
+}
