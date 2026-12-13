@@ -1016,3 +1016,14 @@ Limine-provided stack (each AP's initial RSP is recorded by the stub) -
 the BSP stack guard generalised. perap stays parked; the next
 instrumented step is capturing the AP's fault vector from within the
 delivery path (a memory-only gate already exists).
+
+### perap bisect, correction (same day)
+
+The bisect row "the timer delivering to a bare iretq stub: survived"
+was measured against a STALE ESP image (manual QEMU runs reuse the
+image the last gate built). Re-run through a keep-log gate that
+rebuilds: delivery to a real or bare handler still wedges the boot.
+The AP-stack exclusion in the heap stands as a real fix but is NOT
+sufficient. perap stays parked; the wedge is in AP interrupt delivery
+mechanics, root cause still unfound. Lesson recorded: manual QEMU
+runs MUST go through a gate that rebuilds the image.
