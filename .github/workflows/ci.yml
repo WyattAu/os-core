@@ -75,6 +75,21 @@ jobs:
           persist-credentials: false
       - run: ./scripts/check-contract.sh
 
+  # The wasm lane (io-lanes.md rule 4): the pure-logic crates build for
+  # both wasm targets. Native-only crates are deliberately absent.
+  # Build-only until a wasm test runner is wired.
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          targets: wasm32-unknown-unknown,wasm32-wasip1
+      - run: make wasm
+
   # Loop 1: macOS + Windows legs — the shared gate runs on Linux; these
   # prove the build+test surface on the other platforms (advisory while
   # platform-specific findings are triaged). omni-io is excluded: the

@@ -1,7 +1,7 @@
 # Thin wrapper over scripts/ and cargo — the same verbs everywhere. CI runs
 # these same commands via the estate reusable workflow (tier a).
 
-.PHONY: bench bench-update repro build test lint fmt fmt-check coverage mutants vet semver docs contract ci clean
+.PHONY: bench bench-update repro build test lint fmt fmt-check wasm coverage mutants vet semver docs contract ci clean
 
 build:
 	cargo build --workspace --all-features --locked
@@ -19,6 +19,9 @@ fmt:
 
 fmt-check:
 	cargo fmt --all --check
+
+wasm:
+	./scripts/check-wasm.sh
 
 coverage:
 	./scripts/coverage.sh
