@@ -37,6 +37,34 @@ sprints.
 
 ---
 
+## Progress log (re-planned 2026-12-13)
+
+Measured against the plan, not from memory:
+
+- **P2 exit criteria demonstrated**: the native smoke passes on the M710q
+  (NVMe, NIC, timer, task, sleep, ring, persist, `cpus=4 aps=3`), the
+  boot path is no-menu and self-healing.
+- **S1 (SMP safety)**: partially done. The APs run per-CPU cooperative
+  schedulers and the multi-core SBE decode pipeline (24/24 frames,
+  gate-asserted). The per-AP LAPIC timer is PARKED: AP interrupts wedge
+  the boot even with register-preserving ISRs, a spurious gate, and
+  memory-only AP fault containment. It needs a dedicated design session
+  with the screen as instrument.
+- **S7 (feed demo multi-core)**: the decode pipeline landed early.
+- **S19-S20 (K6)**: ahead of plan. `reg_block!`, `port_block!`,
+  `omni-dsl` (parse -> IR), the Rust backend (driver-carried on silicon),
+  and the RTL backend (verilator-linted). The RTL8168 control path is
+  DSL-generated.
+- **S21 (K3)**: order-lifecycle model + oracle, dedupe/collar/rate
+  theorems landed.
+- **HFT line (ADR-0024/0025/0026)**: the `omni-order` gateway is
+  complete software-side; the i210 card is the next purchase gate.
+- **CI**: the estate audit remediated (timeouts across 8 workflows,
+  pinned cache, 0 real findings).
+
+Re-plan note: the perap timer moves behind the K6 co-simulation and the
+i210 work until it gets its instrumented session.
+
 # Year 1 - "Prove the core on one board" (S1-S26)
 
 Year-1 theme: the microcore becomes genuinely multi-core and the first
