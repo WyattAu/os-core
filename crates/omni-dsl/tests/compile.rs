@@ -1,77 +1,108 @@
-//! The DSL pipeline: parse -> lower -> emit, and every error class.
+//! The DSL pipeline: parse -> lower -> emit real macro invocations, and
+//! every error class.
 
 use omni_dsl::ast::{Access, Width};
-use omni_dsl::{compile, DslError};
+use omni_dsl::{compile, compile_port, DslError};
 
-const SRC: &str = "\
+const MIXED: &str = "\
 # a demo block
 ctl: 0x00 rw set_ctl u32
 status: 0x04 ro - u16
 flag: 0x06 rw set_flag u8
 ";
 
+const MMIO: &str = "\
+ctl: 0x00 rw set_ctl u32
+status: 0x04 ro - u32
+";
+
 #[test]
-fn pipeline_end_to_end() {
-    let stmts = omni_dsl::parse::parse(SRC);
-    let Ok(stmts) = stmts else {
+fn ir_resolves_fields() {
+    let Ok(stmts) = omni_dsl::parse::parse(MIXED) else {
         return;
     };
     let Ok(block) = omni_dsl::ir::lower(&stmts) else {
         return;
     };
-    assert_eq!(block.size, 7, "0x00..0x06+1");
+    assert_eq!(block.size, 7, "0x06 + 1");
     let Some(ctl) = block.fields.first().copied().flatten() else {
         return;
     };
     assert_eq!(ctl.name, "ctl");
-    assert_eq!(ctl.offset, 0x00);
     assert_eq!(ctl.access, Access::Rw);
-    assert_eq!(ctl.writer, "set_ctl");
     assert_eq!(ctl.width, Width::U32);
+}
 
+#[test]
+fn port_emission_is_the_real_macro() {
     let mut out = String::new();
-    assert!(compile(SRC, &mut out).is_ok());
-    assert!(out.contains("pub fn ctl(&self) -> u32"));
-    assert!(out.contains("pub fn set_ctl(&self, _v: u32)"));
-    assert!(out.contains("pub fn status(&self) -> u16"));
-    assert!(!out.contains("set_status"), "an ro field has no writer");
-    assert!(out.contains("pub fn flag(&self) -> u8"));
-    assert!(out.contains("pub fn set_flag(&self, _v: u8)"));
+    assert_eq!(compile_port(MIXED, "DemoPorts", &mut out), Ok(()));
+    let expected = "\
+omniosk::port_block! {
+    pub struct DemoPorts {
+        ctl: 0x00 u32 (ctl, set_ctl),
+        status: 0x04 u16 (status),
+        flag: 0x06 u8 (flag, set_flag),
+    }
+}
+";
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn mmio_emission_is_the_real_macro() {
+    let mut out = String::new();
+    assert_eq!(compile(MMIO, "DemoRegs", &mut out), Ok(()));
+    let expected = "\
+omniosk::reg_block! {
+    pub struct DemoRegs {
+        ctl: 0x00 rw set_ctl,
+        status: 0x04 ro,
+    }
+}
+";
+    assert_eq!(out, expected);
+    // The MMIO target refuses non-u32 fields.
+    assert_eq!(
+        compile(MIXED, "X", &mut String::new()),
+        Err(DslError::Target)
+    );
 }
 
 #[test]
 fn every_error_class() {
     assert_eq!(
-        compile("ctl: 0x00 rw set_ctl", &mut String::new()),
+        compile_port("ctl: 0x00 rw set_ctl", "X", &mut String::new()),
         Err(DslError::Shape)
     );
     assert_eq!(
-        compile("Ctl: 0x00 rw set u32", &mut String::new()),
+        compile_port("Ctl: 0x00 rw set u32", "X", &mut String::new()),
         Err(DslError::Name)
     );
     assert_eq!(
-        compile("ctl: 10 rw set u32", &mut String::new()),
+        compile_port("ctl: 10 rw set u32", "X", &mut String::new()),
         Err(DslError::Offset)
     );
     assert_eq!(
-        compile("ctl: 0x00 xx set u32", &mut String::new()),
+        compile_port("ctl: 0x00 xx set u32", "X", &mut String::new()),
         Err(DslError::Access)
     );
     assert_eq!(
-        compile("ctl: 0x00 rw set u64", &mut String::new()),
+        compile_port("ctl: 0x00 rw set u64", "X", &mut String::new()),
         Err(DslError::Width)
     );
     assert_eq!(
-        compile("ctl: 0x00 rw - u32", &mut String::new()),
+        compile_port("ctl: 0x00 rw - u32", "X", &mut String::new()),
         Err(DslError::Writer)
     );
     assert_eq!(
-        compile("ctl: 0x00 ro w u32", &mut String::new()),
+        compile_port("ctl: 0x00 ro w u32", "X", &mut String::new()),
         Err(DslError::Writer)
     );
     assert_eq!(
-        compile(
+        compile_port(
             "ctl: 0x00 rw set u32\nother: 0x02 rw set2 u32",
+            "X",
             &mut String::new()
         ),
         Err(DslError::Overlap)
@@ -80,8 +111,10 @@ fn every_error_class() {
 
 #[test]
 fn comments_and_blanks_skip() {
-    let src = "\n# comment\n\nctl: 0x00 ro - u8\n\n";
     let mut out = String::new();
-    assert_eq!(compile(src, &mut out), Ok(()));
-    assert!(out.contains("ctl"));
+    assert_eq!(
+        compile_port("\n# comment\n\nctl: 0x00 ro - u8\n\n", "X", &mut out),
+        Ok(())
+    );
+    assert!(out.contains("ctl: 0x00 u8 (ctl),"));
 }

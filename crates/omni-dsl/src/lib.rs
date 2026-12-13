@@ -43,14 +43,31 @@ pub enum DslError {
     Writer,
     /// Two fields at the same offset.
     Overlap,
+    /// A field the chosen target cannot carry (MMIO is u32-only).
+    Target,
 }
 
-/// The full pipeline: description text to emitted Rust source.
+/// The full pipeline: description text to an emitted `reg_block!`
+/// (MMIO, u32 fields).
 ///
 /// # Errors
-/// The first [`DslError`] found by parsing or lowering.
-pub fn compile(src: &str, out: &mut impl core::fmt::Write) -> Result<(), DslError> {
+/// The first [`DslError`] found by parsing, lowering, or emitting.
+pub fn compile(src: &str, name: &str, out: &mut impl core::fmt::Write) -> Result<(), DslError> {
     let stmts = parse::parse(src)?;
     let block = ir::lower(&stmts)?;
-    emit::emit(&block, out).map_err(|_| DslError::Shape)
+    emit::emit_mmio(&block, name, out)
+}
+
+/// The full pipeline: description text to an emitted `port_block!`.
+///
+/// # Errors
+/// The first [`DslError`] found by parsing, lowering, or emitting.
+pub fn compile_port(
+    src: &str,
+    name: &str,
+    out: &mut impl core::fmt::Write,
+) -> Result<(), DslError> {
+    let stmts = parse::parse(src)?;
+    let block = ir::lower(&stmts)?;
+    emit::emit_port(&block, name, out)
 }

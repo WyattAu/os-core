@@ -59,10 +59,9 @@ pub fn parse(src: &str) -> Result<[Option<Stmt<'_>>; 32], DslError> {
         };
         let writer = match (access, wr) {
             (Access::Ro, "-") => "",
-            (Access::Rw, "-") => return Err(DslError::Writer),
+            (Access::Rw, "-") | (Access::Ro, _) => return Err(DslError::Writer),
             (Access::Rw, w) if is_ident(w) => w,
             (Access::Rw, _) => return Err(DslError::Name),
-            (Access::Ro, _) => return Err(DslError::Writer),
         };
         let Some(slot) = out.get_mut(n) else {
             return Err(DslError::Shape);
