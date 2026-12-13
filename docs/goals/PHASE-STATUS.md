@@ -1046,3 +1046,18 @@ per-AP stack may be too small or misaligned for an interrupt frame
 pushed by the microarchitecture -- try the stack-switch to a known
 kernel stack BEFORE sti), and the IST mechanism (deliver vector 0x52
 through an IST gate onto a dedicated kernel stack).
+
+### perap: the stack-switch experiment (same day)
+
+Switching each AP to a kernel-owned 16 KiB stack (a .bss region) before
+sti WEDGED the boot by itself -- before any timer programming. Either
+the switch code is wrong (the .bss.stack section directive behaved
+differently in inline asm than in the boot assembly) or the region is
+unmapped in Limine's tables. Both are checkable next session: dump the
+switch's target address and the region's mapping, or reserve the
+stacks the way the boot assembly does (.bss.stack is the boot's own
+section -- it worked there).
+
+perap state unchanged: parked. The suspects list stands (interrupt
+stack, IST), with the added datum that the naive stack-switch is not
+the fix.
