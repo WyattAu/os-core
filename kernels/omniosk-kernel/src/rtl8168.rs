@@ -206,19 +206,22 @@ impl Nic {
     /// the healthy driver value echoes 0x0f.
     #[must_use]
     pub fn txcfg_b1(&self) -> u8 {
-        (self.r32(REG_TXCONFIG) >> 8) as u8
+        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
+        (regs.txconfig() >> 8) as u8
     }
 
     /// ChipCmd readback (echo: RE|TE must be set after rx_start).
     #[must_use]
     pub fn chipcmd(&self) -> u8 {
-        self.r8(REG_CR)
+        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
+        regs.cr()
     }
 
     /// RxConfig byte 0 echo: the accept bits (AB|AMC|ACP want 0x0E).
     #[must_use]
     pub fn rxcfg_echo(&self) -> u8 {
-        self.r32(REG_RXCFG) as u8
+        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
+        regs.rxcfg() as u8
     }
 
     /// Missed-packet counter low byte (register 0x4C, count in bits
@@ -227,7 +230,8 @@ impl Nic {
     /// received at all.
     #[must_use]
     pub fn missed_lo(&self) -> u8 {
-        self.r32(REG_MPC) as u8
+        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
+        regs.mpc() as u8
     }
 
     /// GPHY OCP read: register window 0xB8, OCPAR flag 0x8000_0000,
