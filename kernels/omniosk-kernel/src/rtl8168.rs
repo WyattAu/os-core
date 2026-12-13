@@ -241,10 +241,11 @@ impl Nic {
         if reg > 0xFFFF {
             return None;
         }
-        self.w32(REG_GPHY_OCP, reg << 15);
+        let mut ocp = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
+        ocp.set_gphy_ocp(reg << 15);
         let mut spins = 0u32;
         while spins < 4_000 {
-            let v = self.r32(REG_GPHY_OCP);
+            let v = ocp.gphy_ocp();
             if v & 0x8000_0000 != 0 {
                 return Some((v & 0xFFFF) as u16);
             }
@@ -260,10 +261,11 @@ impl Nic {
         if reg > 0xFFFF {
             return false;
         }
-        self.w32(REG_GPHY_OCP, 0x8000_0000 | (reg << 15) | u32::from(data));
+        let mut ocp = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
+        ocp.set_gphy_ocp(0x8000_0000 | (reg << 15) | u32::from(data));
         let mut spins = 0u32;
         while spins < 4_000 {
-            if self.r32(REG_GPHY_OCP) & 0x8000_0000 == 0 {
+            if ocp.gphy_ocp() & 0x8000_0000 == 0 {
                 return true;
             }
             spins += 1;
