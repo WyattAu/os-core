@@ -64,6 +64,12 @@ docs/adr/             decision log (start at 0000)
 docs/goals/           vision corpus: 1,250 breakthroughs, keystones, phases (ADR-0009)
 .github/workflows/    ci (tier a + msrv + contract + lean), release, docs, mutation, vet-refresh, devcontainers
 .forgejo/             thin self-hosted mirror (scripts are canonical)
+
+IO lanes (the estate classification, `io-lanes.md`):
+
+- **native-only**: `omniosk`, `omniosk-kernel`, `omni-io`, `omni-service`, `omni-md-server` (ring-0/hardware, the io_uring seam, servers)
+- **both** (IO behind a trait): `omni-block` (native NVMe adapter; the pure RAM adapter elsewhere)
+- **wasm/WASI**: `omni-core`, `omni-ring`, `omni-cap`, `omni-md`, `omni-sbe`, `omni-order`, `omni-dsl`, `omni-task`, `omni-heap`, `omni-tick` - enforced by `make wasm` in CI (both wasm targets, build-only)
 ```
 
 ## CI gates (tier a)
