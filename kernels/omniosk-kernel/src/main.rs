@@ -503,6 +503,13 @@ core::arch::global_asm!(
 );
 mod nvme;
 mod rtl8168;
+
+/// The DSL-generated RTL8168 register accessors: `regs/rtl8168.dsl`
+/// compiled by `omni-dsl` in build.rs (K6: the language carries the
+/// driver's register layer).
+pub mod rtl_regs {
+    include!(concat!(env!("OUT_DIR"), "/rtl8168_regs.rs"));
+}
 mod vga;
 
 use core::arch::global_asm;

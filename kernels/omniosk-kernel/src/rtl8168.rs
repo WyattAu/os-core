@@ -726,10 +726,12 @@ pub fn probe(
     // Interrupts stay masked (fire-and-forget TX); a dropped IMR write
     // is harmless — firmware's IMR may still line up IRQs, but the
     // kernel's IDT only owns vector 0x50 and the fault gates.
-    nic.w8(REG_IMR, 0);
-    nic.w8(REG_IMR + 1, 0);
-    let cr = nic.r8(REG_CR);
-    nic.w8(REG_CR, cr | CR_TE);
+    // The DSL-generated accessors carry the IMR and CR accesses (the
+    // register layer comes from regs/rtl8168.dsl at build time).
+    let mut dsl = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, nic.io);
+    dsl.set_imr(0);
+    let cr = dsl.cr();
+    dsl.set_cr(cr | CR_TE);
     uart.write_str("NIC: transmit enabled (no soft reset)\n");
 
     // TxConfig: the DMA-burst/interframe-gate configuration. Firmware's

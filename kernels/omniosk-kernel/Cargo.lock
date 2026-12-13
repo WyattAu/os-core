@@ -28,6 +28,10 @@ name = "omni-block"
 version = "0.1.0"
 
 [[package]]
+name = "omni-dsl"
+version = "0.1.0"
+
+[[package]]
 name = "omni-heap"
 version = "0.1.0"
 
@@ -69,6 +73,7 @@ name = "omniosk-kernel"
 version = "0.1.0"
 dependencies = [
  "omni-block",
+ "omni-dsl",
  "omni-heap",
  "omni-md",
  "omni-ring",
