@@ -1027,3 +1027,22 @@ The AP-stack exclusion in the heap stands as a real fix but is NOT
 sufficient. perap stays parked; the wedge is in AP interrupt delivery
 mechanics, root cause still unfound. Lesson recorded: manual QEMU
 runs MUST go through a gate that rebuilds the image.
+
+### perap: the segment-state hypothesis is dead (same day)
+
+Instrumentation: each AP's CS/SS at stub entry is recorded and
+reported (AP SEG). Measured on the -smp 4 gate: every AP enters with
+CS=0x28, SS=0x30 -- exactly what the IDT gates deliver with. The
+segment hypothesis is dead.
+
+Also tested: the stub performing lidt of our IDT + full LAPIC
+bring-up + sti (delivery to the 0x52 bare-iretq gate) with the BSP
+setting IDT_DESC.base before the publish. Still wedges. Exonerated so
+far: the handler body, the LAPIC register writes, sti alone, the gate
+selector, the segment state, and the IDT contents/base/timing.
+
+Remaining suspects (next session): the AP's interrupt STACK (Limine's
+per-AP stack may be too small or misaligned for an interrupt frame
+pushed by the microarchitecture -- try the stack-switch to a known
+kernel stack BEFORE sti), and the IST mechanism (deliver vector 0x52
+through an IST gate onto a dedicated kernel stack).
