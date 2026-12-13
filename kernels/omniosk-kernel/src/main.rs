@@ -106,6 +106,12 @@ pub static AP_TRACE: [core::sync::atomic::AtomicU8; 4] =
 #[no_mangle]
 pub static AP_CLAIM: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+/// Each AP's initial RSP (Limine's per-AP stack), recorded by the stub:
+/// the heap must never overlap another CPU's stack either.
+#[no_mangle]
+pub static AP_INIT_RSP: [core::sync::atomic::AtomicU64; 4] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+
 /// Reads one AP's trace marker.
 fn ap_trace(i: usize) -> u8 {
     AP_TRACE
@@ -492,6 +498,8 @@ core::arch::global_asm!(
     "    mov r12d, ecx",
     "    lea r13, [rip + AP_TRACE]",
     "    mov byte ptr [r13 + r12], 0x10",
+    "    lea rdx, [rip + AP_INIT_RSP]",
+    "    mov qword ptr [rdx + r12*8], rsp",
     "    and rsp, -16",
     "    mov edi, r12d",
     "    call ap_main",
@@ -1052,6 +1060,22 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
                 // overlap silently eats return addresses. 4 MiB below
                 // RSP (the stack grows down), 64 KiB above.
                 if start < stack_hi && end > stack_lo {
+                    continue;
+                }
+                let mut on_ap_stack = false;
+                for a in 0..4 {
+                    let ap_rsp = AP_INIT_RSP
+                        .get(a)
+                        .map(|s| s.load(core::sync::atomic::Ordering::Relaxed) as usize)
+                        .unwrap_or(0);
+                    if ap_rsp != 0
+                        && start < ap_rsp.saturating_add(64 << 10)
+                        && end > ap_rsp.saturating_sub(4 << 20)
+                    {
+                        on_ap_stack = true;
+                    }
+                }
+                if on_ap_stack {
                     continue;
                 }
                 let pages = (end - start) / 4096;

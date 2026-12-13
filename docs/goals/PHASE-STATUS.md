@@ -993,3 +993,26 @@ proven build (10eaf67e). Next session for this item: the AP trace
 beacon FIRST (per-AP markers into the RX tag), then the decode
 pipeline - the same instrument-before-fix rule that named the wdt_arm
 freeze.
+
+## 2026-12-13 - perap bisect (QEMU-reproducible): delivery, not the handler
+
+The AP interrupt wedge was bisected entirely in the -smp 4 QEMU gate
+(no board cycles):
+
+| Variant | Result |
+|---|---|
+| LAPIC fully programmed (timer armed), interrupts OFF | OK |
+| + sti, timer masked | OK |
+| + the timer delivering (real handler) | RESET |
+| + the timer delivering to a bare iretq stub | RESET |
+| + a BSP IPI (vector 0x52) instead of the timer | RESET |
+| + a never-returning park stub | RESET |
+
+Conclusion: mere interrupt DELIVERY to an AP resets the machine; the
+handler body, the LAPIC register writes, and sti alone are exonerated.
+The fault is in the delivery mechanics (frame push / gate / stack).
+Defensive fix landed: the heap now also excludes every AP's
+Limine-provided stack (each AP's initial RSP is recorded by the stub) -
+the BSP stack guard generalised. perap stays parked; the next
+instrumented step is capturing the AP's fault vector from within the
+delivery path (a memory-only gate already exists).
