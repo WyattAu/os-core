@@ -1084,3 +1084,21 @@ a triple fault leaves nothing).
 
 Banked: docs/design/perap-bisect-state.patch (the full instrumented
 bisect state, applies to the parked tree).
+
+### perap: the instrumented wedge is committed (2026-12-13/14)
+
+The wedge reproduces in the -smp 4 gate with the memory-only fault
+recorder (0x08/0x0D/0x0E -> AP_FAULT/ERR/CR2 statics) in place: the
+boot wedges at the first timer delivery, BEFORE the smoke-end report.
+In QEMU the reset kills the log; on the BOARD the statics survive the
+reset (readable via /dev/port from CachyOS) -- the next hardware
+cycle carries the answer:
+
+1. fire the native run (the one-shot flow),
+2. let it wedge,
+3. power-cycle + catch CachyOS,
+4. read AP_FAULT (the vector), AP_FAULT_ERR, AP_FAULT_CR2 from CMOS
+   statics via /dev/port.
+
+That triple names the delivery fault precisely (GD/SS/selector/page)
+and settles the tranche.
