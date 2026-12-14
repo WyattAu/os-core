@@ -1061,3 +1061,26 @@ section -- it worked there).
 perap state unchanged: parked. The suspects list stands (interrupt
 stack, IST), with the added datum that the naive stack-switch is not
 the fix.
+
+### perap bisect, round 3 (2026-12-13/14): the hypothesis list is exhausted
+
+Applied on the fresh session's clean tree, each gate-run separately:
+minimal ISR (EOI only), bare-iretq gate (0x52), the AP_GO publish
+barrier, the Rust stack-switch, masked-timer sti. ALL still wedge at
+the first timer tick (or before the report). Exonerated now: the
+handler body, the gate target, the publish race, the AP stack
+ownership, the segment state, the IDT contents/timing, the LAPIC
+register sequence.
+
+The remaining difference between the BSP (whose PIT-delivered
+interrupts work) and an AP (whose LAPIC-delivered interrupts reset):
+the delivery VECTOR PATH itself -- IDT gates 0x50 vs 0x51/0x52 are
+identical in construction, so the suspicion narrows to something
+about the AP CPU's context that the BSP's context lacks. Next
+session's first instrument: a #GP/#PF/#DF memory gate at vectors
+0x0D/0x08/0x0E that records the vector + error code + CR2 into
+AP_FAULT (the current fault gate only records at the Rust level, and
+a triple fault leaves nothing).
+
+Banked: docs/design/perap-bisect-state.patch (the full instrumented
+bisect state, applies to the parked tree).

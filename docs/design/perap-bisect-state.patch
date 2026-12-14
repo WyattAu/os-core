@@ -1,0 +1,123 @@
+diff --git a/kernels/omniosk-kernel/src/main.rs b/kernels/omniosk-kernel/src/main.rs
+index 7646ca2..9c7f068 100644
+--- a/kernels/omniosk-kernel/src/main.rs
++++ b/kernels/omniosk-kernel/src/main.rs
+@@ -96,6 +96,12 @@ pub static BSP_LAPIC_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::Ato
+ #[no_mangle]
+ pub static AP_FAULT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+ 
++/// Set by the BSP after the publish loop: the APs touch their LAPICs
++/// and load the IDT only after this (the publish races the shared
++/// IDT writes otherwise).
++#[no_mangle]
++pub static AP_GO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
+ /// The AP stub's per-AP step markers: 0x10 claimed, ..., 0x16 sti
+ /// (parked in hlt). Written from asm, read with relaxed loads.
+ #[no_mangle]
+@@ -260,11 +266,41 @@ fn decode_frame(frame: &[u8; 40]) -> Option<omni_tick::Tick> {
+ extern "C" fn ap_main(ap_index: u64) -> ! {
+     use core::sync::atomic::Ordering;
+     let idx = (ap_index as usize) % 4;
++    // STACK-SWITCH FIRST (off Limine's per-AP stack onto the kernel's
++    // own 16 KiB slice): any later frame push lands on kernel-owned
++    // memory. Then the LAPIC bring-up, then sti (the delivery test
++    // that previously wedged without the stack switch).
++    unsafe { core::arch::asm!("mov rsp, {}", in(reg) crate::ap_stack::ap_stack_top(idx), options(nomem)) };
+     let mark = |v: u8| {
+         if let Some(s) = AP_TRACE.get(idx) {
+             s.store(v, Ordering::Relaxed);
+         }
+     };
++    // The LAPIC bring-up (the delivery experiment's register sequence,
++    // re-run post-switch with interrupts enabled).
++    unsafe {
++        let mut base_lo: u32;
++        let mut base_hi: u32;
++        core::arch::asm!("rdmsr", in("ecx") 0x1B, out("eax") base_lo, out("edx") base_hi, options(nomem));
++        let base = (u64::from(base_hi) << 32 | u64::from(base_lo)) & 0xFFFF_F000;
++        let lapic = base as *mut u32;
++        let cur = (base as *const u32).read_volatile();
++        lapic.write_volatile(cur | 0x800); // EAE
++        lapic.add(0xF0 / 4).write_volatile(0x1FF); // SVR
++        lapic.add(0x3E0 / 4).write_volatile(0x3); // divide
++        lapic.add(0x320 / 4).write_volatile(0x52); // LVT timer -> bare iretq (0x52)
++        // BISECT: a huge initial count -- the first tick arrives long
++        // after the BSP finished printing (the late-tick test).
++        lapic.add(0x380 / 4).write_volatile(0x40000);
++    }
++    mark(0x40); // the LAPIC armed
++    // BISECT: sti is IN, but the timer LVT is masked (0x10000): the
++    // AP takes interrupts (if any) but never a timer tick. If this
++    // wedges, ANY interrupt delivery breaks; if it completes, the
++    // wedge is specifically the timer tick delivery.
++    // SAFETY: gate-valid IDT, our stack.
++    unsafe { core::arch::asm!("sti") };
++    mark(0x41);
+     let mut sched: Scheduler<2> = Scheduler::new();
+     if sched.spawn("ap", ap_task).is_ok() {
+         for _ in 0..10_000 {
+@@ -455,13 +491,9 @@ core::arch::global_asm!(
+     "spurious_isr:",
+     "    iretq",
+     "ap_timer_isr:",
+-    /* Register-preserving: an ISR that clobbers rax/rcx/rdx/r8 corrupts
+-       whatever it interrupted (measured class). */
++    /* Minimal handler: EOI only, everything else preserved (the
++       bisect's step: the handler is reduced until delivery survives). */
+     "    push rax",
+-    "    push rcx",
+-    "    push rdx",
+-    "    push r8",
+-    "    lock inc qword ptr [rip + PERAP_TICKS]",
+     "    mov ecx, 0x1B",
+     "    rdmsr",
+     "    shl rdx, 32",
+@@ -469,9 +501,6 @@ core::arch::global_asm!(
+     "    movabs r8, 0xfffff000",
+     "    and rax, r8",
+     "    mov dword ptr [rax + 0xB0], 0",
+-    "    pop r8",
+-    "    pop rdx",
+-    "    pop rcx",
+     "    pop rax",
+     "    iretq",
+ );
+@@ -498,6 +527,11 @@ core::arch::global_asm!(
+     "    mov r12d, ecx",
+     "    lea r13, [rip + AP_TRACE]",
+     "    mov byte ptr [r13 + r12], 0x10",
++    /* Wait for the BSP's publish loop to finish (the shared IDT and
++       statics are being written concurrently until then). */
++    "9:",
++    "    cmp byte ptr [rip + AP_GO], 0",
++    "    je 9b",
+     "    lea rdx, [rip + AP_INIT_RSP]",
+     "    mov qword ptr [rdx + r12*8], rsp",
+     "    and rsp, -16",
+@@ -509,6 +543,7 @@ core::arch::global_asm!(
+     "    hlt",
+     "    jmp 1b",
+ );
++mod ap_stack;
+ mod nvme;
+ mod rtl8168;
+ 
+@@ -2795,6 +2830,7 @@ extern "C" fn kernel_main() -> ! {
+                 aps_expected += 1;
+                 limine::mp_publish_goto(mi, entry);
+             }
++            AP_GO.store(true, core::sync::atomic::Ordering::Relaxed);
+         }
+         // AP trace beacon: bounded wait for the park marker, then
+         // the four per-AP bytes on the wire (the instrument that names
+@@ -3558,6 +3594,9 @@ extern "C" fn kernel_main() -> ! {
+     write_hex32(&mut uart, c.load(core::sync::atomic::Ordering::Relaxed) as u32);
+     uart.write_str("\n");
+     }
++    uart.write_str("AP TICKS n=");
++    write_hex32(&mut uart, PERAP_TICKS.load(core::sync::atomic::Ordering::Relaxed) as u32);
++    uart.write_str("\n");
+     uart.write_str("AP TRACE t=");
+     for k in 0..4 {
+     let mut b = [0u8; 2];
