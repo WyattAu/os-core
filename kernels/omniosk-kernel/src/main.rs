@@ -95,6 +95,11 @@ pub static BSP_LAPIC_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::Ato
 /// BSP's log, then machine_exit resets the board -- measured).
 #[no_mangle]
 pub static AP_FAULT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The recorded error code and CR2 (the asm gate writes these raw).
+#[no_mangle]
+pub static AP_FAULT_ERR: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[no_mangle]
+pub static AP_FAULT_CR2: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// The AP stub's per-AP step markers: 0x10 claimed, ..., 0x16 sti
 /// (parked in hlt). Written from asm, read with relaxed loads.
@@ -452,6 +457,30 @@ core::arch::global_asm!(
     ".global ap_timer_isr",
     /* The APs' LAPIC timer ISR (vector 0x51): bump the per-AP tick
        counter, EOI the LAPIC, return. */
+    /* The memory-only AP fault gate: records vector | (err<<8) and
+       CR2, then parks THIS AP. No Rust, no UART, no stack assumptions
+       beyond the bytes pushed. */
+    "ap_fault_rec:",
+    "    mov rax, rsp",
+    "    mov rdi, [rsp]",          /* the pushed vector */
+    "    mov rsi, [rsp + 8]",     /* the pushed error code (0 if none) */
+    "    mov rdx, 0",
+    "    mov rcx, 0x1B",
+    "    rdmsr",
+    "    shl rdx, 32",
+    "    or rdx, rcx",
+    "    mov rdx, rdx",
+    "    mov rcx, [rdx + 0x80]",  /* placeholder read; CR2 below */
+    "    mov rcx, cr2",
+    "    lea rbx, [rip + AP_FAULT]",
+    "    mov dword ptr [rbx], edi",
+    "    lea rbx, [rip + AP_FAULT_ERR]",
+    "    mov dword ptr [rbx], esi",
+    "    lea rbx, [rip + AP_FAULT_CR2]",
+    "    mov qword ptr [rbx], rcx",
+    "    cli",
+    "    hlt",
+    "    jmp ap_fault_rec",
     "spurious_isr:",
     "    iretq",
     "ap_timer_isr:",
@@ -498,6 +527,23 @@ core::arch::global_asm!(
     "    mov r12d, ecx",
     "    lea r13, [rip + AP_TRACE]",
     "    mov byte ptr [r13 + r12], 0x10",
+    /* The LAPIC bring-up + delivery (the fault recorder at 0x08/0x0D/
+       0x0E now catches whatever goes wrong, in memory). */
+    "    mov ecx, 0x1B",
+    "    rdmsr",
+    "    or eax, 0x800",
+    "    wrmsr",
+    "    rdmsr",
+    "    shl rdx, 32",
+    "    or rax, rdx",
+    "    movabs r8, 0xfffff000",
+    "    and rax, r8",
+    "    mov r15, rax",
+    "    mov dword ptr [r15 + 0xF0], 0x1FF",
+    "    mov dword ptr [r15 + 0x3E0], 0x3",
+    "    mov dword ptr [r15 + 0x320], 0x51",
+    "    mov dword ptr [r15 + 0x380], 0x40000",
+    "    sti",
     "    lea rdx, [rip + AP_INIT_RSP]",
     "    mov qword ptr [rdx + r12*8], rsp",
     "    and rsp, -16",
@@ -881,6 +927,7 @@ extern "C" {
     static limine_ap_entry: u8;
     /// The AP-side LAPIC timer ISR (asm): per-AP ticks + EOI.
     static ap_timer_isr: u8;
+    static ap_fault_rec: u8;
     /// The spurious-interrupt gate (vector 0xFF): a bare iretq.
     static spurious_isr: u8;
     /// Written by the trampoline: ESI at the PVH 32-bit entry, i.e. the
@@ -2253,9 +2300,9 @@ fn timer_start() {
     {
         idt_set(0x50, timer_stub as *const () as usize);
         idt_set(0x06, fault_stub_ud as *const () as usize);
-        idt_set(0x08, fault_stub_df as *const () as usize);
-        idt_set(0x0D, fault_stub_gp as *const () as usize);
-        idt_set(0x0E, fault_stub_pf as *const () as usize);
+        idt_set(0x08, unsafe { core::ptr::addr_of!(ap_fault_rec) } as usize);
+        idt_set(0x0D, unsafe { core::ptr::addr_of!(ap_fault_rec) } as usize);
+        idt_set(0x0E, unsafe { core::ptr::addr_of!(ap_fault_rec) } as usize);
         // SAFETY: asm-defined extern static, read-only address take.
         let ap_isr = unsafe { core::ptr::addr_of!(ap_timer_isr) };
         idt_set(0x51, ap_isr as *const () as usize);
@@ -3558,6 +3605,17 @@ extern "C" fn kernel_main() -> ! {
     write_hex32(&mut uart, c.load(core::sync::atomic::Ordering::Relaxed) as u32);
     uart.write_str("\n");
     }
+    uart.write_str("AP TICKS n=");
+    write_hex32(&mut uart, PERAP_TICKS.load(core::sync::atomic::Ordering::Relaxed) as u32);
+    uart.write_str("\n");
+    uart.write_str("AP FAULT v=");
+    write_hex32(&mut uart, AP_FAULT.load(core::sync::atomic::Ordering::Relaxed));
+    uart.write_str(" err=");
+    write_hex32(&mut uart, AP_FAULT_ERR.load(core::sync::atomic::Ordering::Relaxed));
+    uart.write_str(" cr2=");
+    write_hex32(&mut uart, (AP_FAULT_CR2.load(core::sync::atomic::Ordering::Relaxed) >> 32) as u32);
+    write_hex32(&mut uart, AP_FAULT_CR2.load(core::sync::atomic::Ordering::Relaxed) as u32);
+    uart.write_str("\n");
     uart.write_str("AP TRACE t=");
     for k in 0..4 {
     let mut b = [0u8; 2];
