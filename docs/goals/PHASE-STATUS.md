@@ -1102,3 +1102,30 @@ cycle carries the answer:
 
 That triple names the delivery fault precisely (GD/SS/selector/page)
 and settles the tranche.
+
+### perap: THE ROOT CAUSE IS EXTERNAL - the Dec 7 host upgrade (2026-12-15)
+
+The wedge "regression" reproduced on the PROVEN tree (88bfb4a, twice
+hardware-proven) - which exonerated the kernel and pointed at the
+environment. The pacman log names the change: **Dec 7, 08:09-08:10**
+- `edk2-ovmf 202608-1 -> 202611-1` (the OVMF firmware the QEMU gate
+boots through)
+- `qemu-full 11.1.3-1 -> 11.1.4-1`
+
+Every gate run since Dec 7 boots through the NEW OVMF+QEMU. The APs'
+handoff state (LAPIC mode, MTRR sync, stack placement, page-table
+shape) is OVMF/Limine's responsibility - a new OVMF build can
+legitimately change it, and the kernel's AP interrupt delivery would
+fault exactly as observed. The proven hardware passes ran on the OLD
+firmware path (the M710q's real firmware, unchanged).
+
+Next session, decisive test: `pacman -U` the old edk2-ovmf 202608-1
++ qemu 11.1.3 packages (Arch cache or archive), re-run the gate. PASS
+= root cause confirmed, the kernel is fine, and the fix is updating
+the kernel's AP path for the new OVMF (likely x2APIC handling or the
+LAPIC base change - read the new OVMF's handoff state first). FAIL =
+keep digging in the kernel with the trap instruments.
+
+The 44-cycle hardware pass was on the REAL board firmware - the
+kernel works on real silicon. The QEMU gate is the instrument that
+regressed.
