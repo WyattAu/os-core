@@ -50,3 +50,25 @@ headroom above 1 GbE when the feed demo grows.
   before it lands.
 - The tick store gains a hardware-stamp column only after the stamp
   source is measured against TSC (drift report per run).
+
+## Amendment (2026-12-14): the tranche proceeds on the I340-T4 (82580) already in inventory
+
+The operator located an **IBM/Lenovo I340-T4** (FRU 94Y5167, PN 49Y4241,
+PCB marking LFE9219C-R) at home — the quad-port **Intel 82580** card.
+It meets every requirement above and adds two:
+
+- **Four ports** (the multi-venue order-egress tranche, S67, is covered
+  by this one card)
+- Native **PCIe x4** (real bandwidth for all four ports)
+
+Deltas vs the i210 plan: the 82580 is the older generation (PCIe
+2.0, ~6 W vs the i210's 3–4 W — both fine on the 65 W budget) with
+its own public datasheet and register layout (the igb driver family
+covers 82575/82576/82580/i210/i350 alike — the concepts transfer,
+the constant tables are per-chip).
+
+**The i210-T1 purchase is cancelled.** First silicon target: the
+I340-T4. The i210 returns to the plan only if a dedicated
+single-port card is later wanted. The acceptance test on install:
+`lspci -nn` showing the Intel 82580 quad-port device id (8086:151d /
+150e family) plus `ethtool -T` hardware timestamping.
