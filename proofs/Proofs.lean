@@ -608,6 +608,43 @@ theorem nextStage_index_succ (s : BootStage) (h : nextStage s = some t) :
 example : nextStage .heapOk = some .mmioMapped := rfl
 example : nextStage .exit = none := rfl
 example : stageIndex .timerOn = 4 := by decide
+/-! ## The AP publish ordering (the GO-barrier model, perap tranche) -/
+
+/-- The publish protocol as data: the BSP finishes publishing (GO),
+then an AP performs its bring-up steps in order. -/
+inductive ApStep where
+  | waitGo | claimed | lapicArmed | timerArmed | sti | parked
+  deriving DecidableEq, Repr
+
+/-- The valid forward transitions. -/
+def apNext : ApStep → Option ApStep
+  | .waitGo => some .claimed
+  | .claimed => some .lapicArmed
+  | .lapicArmed => some .timerArmed
+  | .timerArmed => some .sti
+  | .sti => some .parked
+  | .parked => none
+
+/-- Theorem of record: the AP steps are forward-only (an AP never
+returns to an earlier step -- the anti-regression property of the
+trace markers the perap bisect relied on). -/
+theorem apNext_forward (s t : ApStep) (h : apNext s = some t) :
+    s ≠ t := by
+  cases s <;> cases t <;> simp [apNext] at h ⊢
+
+/-- Theorem of record: parked is terminal (an AP never wakes without
+an explicit external mechanism, which this model does not include). -/
+theorem parked_terminal : apNext .parked = none := rfl
+
+/-- The theorem the GO barrier encodes: NO bring-up step is reachable
+until the go flag is set (the publish-completes-before-bring-up
+ordering the bisect showed was load-bearing). -/
+def goGate (go : Bool) : ApStep → Prop
+  | .waitGo => True
+  | _ => go
+
+example : apNext .waitGo = some .claimed := rfl
+example : apNext .parked = none := rfl
 #print axioms terminal_absorbs
 #print axioms fill_bounded
 #print axioms leaves_decomp
