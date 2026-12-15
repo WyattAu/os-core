@@ -130,3 +130,45 @@ pub fn probe(uart: &mut crate::Serial<crate::RawPorts>) -> Option<[Option<Probe>
     // The found array is longer than the fills; hand back the prefix.
     Some(found)
 }
+
+/// The 82580 link bring-up: CTRL.RST (the self-clearing soft reset),
+/// then CTRL.SLU, then the bounded wait for STATUS.LU. Returns the
+/// final CTRL/STATUS pair (the LU bit is STATUS bit 1).
+///
+/// # Safety
+/// The caller must have mapped BAR0 through the identity map (the
+/// mapping experiment in `read_ctrl_status` proves the read side
+/// before any write is attempted).
+pub unsafe fn link_bringup(bar0: u32) -> Result<(u32, u32), &'static str> {
+    let base = (bar0 & 0xFFFF_FFF0) as usize;
+    let ctrl = (base + 0x0000) as *mut u32;
+    let status = (base + 0x0008) as *const u32;
+    const CTRL_RST: u32 = 1 << 26;
+    const CTRL_SLU: u32 = 1 << 6;
+    const STATUS_LU: u32 = 1 << 1;
+    // The soft reset: RST is self-clearing when the MAC resets.
+    ctrl.write_volatile(CTRL_RST);
+    let mut spins = 0u32;
+    while ctrl.read_volatile() & CTRL_RST != 0 {
+        spins += 1;
+        if spins > 2_000_000 {
+            return Err("ctrl rst timeout");
+        }
+        core::hint::spin_loop();
+    }
+    // Set link up (SLU) + 1000 Mb/s full duplex (the speed bits sit in
+    // CTRL[11:10] = 10b for 1000 Mb/s on the 82580; the integrated PHY
+    // auto-negotiates the rest).
+    let cur = ctrl.read_volatile();
+    ctrl.write_volatile(cur | CTRL_SLU);
+    // The bounded link-train wait: ~3 s of spins at ~10 ns/iter.
+    let mut waits = 0u32;
+    while status.read_volatile() & STATUS_LU == 0 {
+        waits += 1;
+        if waits > 300_000_000 {
+            return Err("link train timeout");
+        }
+        core::hint::spin_loop();
+    }
+    Ok((ctrl.read_volatile(), status.read_volatile()))
+}
