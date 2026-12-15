@@ -25,7 +25,7 @@ rustup target list --installed | grep -q x86_64-unknown-none || {
     exit 2
 }
 
-cargo build --release
+OMNIOSK_LINK_SCRIPT=kern.ld cargo build --release
 
 # The fleet may redirect the target dir globally; resolve the real path.
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \

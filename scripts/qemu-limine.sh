@@ -45,7 +45,7 @@ VARS_DIR="$(dirname "$OVMF")"
 VARS_SRC="$VARS_DIR/OVMF_VARS.4m.fd"
 [ -f "$VARS_SRC" ] || VARS_SRC="$VARS_DIR/OVMF_VARS.fd"
 
-cargo build --release
+OMNIOSK_LINK_SCRIPT=kern.ld cargo build --release
 
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"

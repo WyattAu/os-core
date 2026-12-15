@@ -48,8 +48,7 @@ VARS_SRC="$VARS_DIR/OVMF_VARS.4m.fd"
 # target dir so the identity build stays intact. Env RUSTFLAGS
 # REPLACES .cargo rustflags — repeat the full link contract.
 CARGO_TARGET_DIR=target-native \
-RUSTFLAGS="-C link-arg=-T -C link-arg=kern-native.ld -C link-arg=--nmagic -C link-arg=--no-relax -C link-arg=--no-pie -C link-arg=-static" \
-    cargo build --release
+    OMNIOSK_LINK_SCRIPT=kern-native.ld cargo build --release
 
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"

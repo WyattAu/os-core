@@ -20,7 +20,7 @@ mkdir -p tests
 truncate -s 16M tests/nvme.img
 printf 'OMNIOSK-NVME-OK!' | dd of=tests/nvme.img bs=1 seek=0 conv=notrunc status=none
 
-cargo build --release
+OMNIOSK_LINK_SCRIPT=kern.ld cargo build --release
 
 # The fleet may redirect the target dir globally; resolve the real path.
 BIN="$(cargo metadata --format-version 1 --no-deps \
