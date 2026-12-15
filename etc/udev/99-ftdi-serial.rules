@@ -1,0 +1,7 @@
+# The M710q's serial-console FTDI (FT232R): world-accessible at
+# plug-in, so the operator's capture (cat /dev/ttyUSB0 >> log) never
+# dies on a re-enumerated node. Install:
+#   sudo cp 99-ftdi-serial.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# (the running node also needs: sudo chmod 666 /dev/ttyUSB0 -- once)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", MODE="0666"
