@@ -102,6 +102,15 @@ cp "$VARS_SRC" tests/limine-native-vars.fd
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
+# The environment header: every log records which host toolchain
+# produced it (the Dec 7 OVMF/QEMU upgrade silently moved the AP
+# environment and cost the perap investigation a false bisect).
+{
+    echo "== env: qemu $(qemu-system-x86_64 --version | head -1 | awk '{print $4}')"
+    echo "== env: ovmf $(sha256sum "$OVMF" 2>/dev/null | cut -c1-16 || echo unknown)"
+    echo "== env: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} >> "$log"
+
 set +e
 timeout 900 qemu-system-x86_64 \
     -smp 4 \
