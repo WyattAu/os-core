@@ -44,7 +44,9 @@ pub fn lower<'a>(stmts: &'a [Option<Stmt<'a>>; 32]) -> Result<RegBlock<'a>, DslE
         // beyond the RTL8168's 0x100-byte block -- a fixed 256-byte
         // `used` array returned Overlap for every field above 0x100,
         // measured 2026-12-15).
-        let end = s.offset.saturating_add(u16::try_from(s.width.bytes()).unwrap_or(u16::MAX));
+        let end = s
+            .offset
+            .saturating_add(u16::try_from(s.width.bytes()).unwrap_or(u16::MAX));
         for prev in fields.iter().take(n).filter_map(|f| f.as_ref()) {
             let p_end = prev.offset.saturating_add(prev.width.bytes_u16());
             if s.offset < p_end && end > prev.offset {
