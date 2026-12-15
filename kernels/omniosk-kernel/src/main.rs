@@ -558,7 +558,13 @@ core::arch::global_asm!(
     "    push r15",
     "    lock inc qword ptr [rip + PERAP_TICKS]",
     "    mov rdi, r12",
+    /* SysV 16-byte RSP alignment for the Rust callee: the interrupt
+       frame (5x8) + 15 pushes leaves rsp misaligned by 8. rbx is
+       callee-saved, so it carries the original rsp across the call. */
+    "    mov rbx, rsp",
+    "    and rsp, -16",
     "    call ap_timer_tick_rust",
+    "    mov rsp, rbx",
     "    mov ecx, 0x1B",
     "    rdmsr",
     "    shl rdx, 32",
