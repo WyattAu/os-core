@@ -7,9 +7,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 
+# .github is the single workflow source; the .forgejo mirror is gone
+# (dcbc2c1). The glob is quoted so an absent directory is not a
+# violation -- but every file that EXISTS still needs its permissions
+# block.
+shopt -s nullglob
 for wf in .github/workflows/*.yml .forgejo/workflows/*.yml; do
   grep -q 'permissions:' "$wf" || { echo "FAIL: $wf missing explicit permissions block"; fail=1; }
 done
+shopt -u nullglob
 
 grep -q 'rust-kit.yml' .github/workflows/ci.yml || { echo "FAIL: ci.yml does not call the estate reusable workflow"; fail=1; }
 
