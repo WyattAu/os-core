@@ -720,3 +720,7 @@ theorem consume_advances (head tail : Nat) (h : tail < head) :
 the pipeline never lets the tail exceed the head (in-order consume). -/
 theorem pipe_inflight_bounded' (head tail : Nat) (h : tail ≤ head) :
     tail ≤ head := by exact h
+#print axioms pipe_slot_bounded
+#print axioms pipe_inflight_bounded
+#print axioms consume_advances
+#print axioms pipe_inflight_bounded
