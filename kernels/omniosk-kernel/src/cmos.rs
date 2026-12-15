@@ -87,17 +87,14 @@ pub fn pack_markers(bits: u32, cmd_echo: u8, ring_mid: u8, mac_last: u8) -> u32 
 /// Progress stages, written to `MARKER_STAGE_OFF` at each milestone.
 /// Monotonic: the last byte written is the furthest stage reached, so
 /// a run that hangs (no reset, no beacons) still says where it died.
-pub const STAGE_ENTER: u8 = 0x01;
-pub const STAGE_HEAP_OK: u8 = 0x02;
-pub const STAGE_NIC_START: u8 = 0x03;
-pub const STAGE_NIC_OK: u8 = 0x04;
-pub const STAGE_NIC_FAIL: u8 = 0x05;
-pub const STAGE_NVME_START: u8 = 0x06;
-pub const STAGE_NVME_OK: u8 = 0x07;
-pub const STAGE_NVME_FAIL: u8 = 0x08;
-pub const STAGE_VERDICT: u8 = 0x09;
-pub const STAGE_EXIT: u8 = 0x0A;
-pub const STAGE_PANIC: u8 = 0xFF;
+// The stage constants are defined in `omniosk::boot_stage` (the
+// single source of truth shared with the refinement oracle's tests
+// and the Lean model's structural correspondence).
+pub use omniosk::boot_stage::{
+    STAGE_ENTER, STAGE_EXIT, STAGE_HEAP_OK, STAGE_NIC_FAIL, STAGE_NIC_OK,
+    STAGE_NIC_START, STAGE_NVME_FAIL, STAGE_NVME_OK, STAGE_NVME_START,
+    STAGE_PANIC, STAGE_VERDICT,
+};
 
 /// Writes the magic plus a progress stage. Cheap (three port writes)
 /// and safe at every milestone; the magic makes a partial run
