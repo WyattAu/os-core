@@ -1188,3 +1188,17 @@ Also this cycle: the feed publisher ON THE BOARD was the wrong side
 same board never re-enters its own RX). The operator PC is the feed
 source; the board is the consumer. The lane assignment is now in the
 ledger.
+
+### I340-T4 acceptance: PASSED (2026-12-14)
+
+The I340-T4 installed in the M710q's x4 slot. Acceptance measured from
+CachyOS:
+
+    01:00.0-3  Intel 82580 Gigabit Network Connection [8086:150e] rev 01
+               x4 functions -- the quad port, LnkSta 5GT/s x4
+    03:00.0    Realtek RTL8111 [10ec:8168] -- the beacon NIC, present
+
+ADR-0024's requirements all met (public 82580 datasheet, HW 1588, MSI-X,
+x4 low-profile). The driver tranche (the DSL descriptor against the
+82580 datasheet, the register accessors, the link bring-up) starts the
+next session on this silicon.
