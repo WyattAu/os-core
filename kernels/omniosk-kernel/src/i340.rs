@@ -61,7 +61,9 @@ fn cfg32(bus: u32, dev: u32, fn_: u32, off: u32) -> u32 {
 /// file's physical base).
 #[derive(Clone, Copy, Debug)]
 pub struct Probe {
-    /// The PCI segment path (bus 0, dev, fn).
+    /// The PCI bus the function sits on.
+    pub bus: u32,
+    /// The PCI segment path (dev, fn).
     pub dev: u32,
     pub fn_: u32,
     /// BAR0's physical base (the 512 KiB register file).
@@ -88,49 +90,70 @@ impl Probe {
     }
 }
 
-/// Scans bus 0 for the 82580 quad-port functions and returns their
-/// BAR0s. The four functions enumerate as separate bus devices
-/// (01:00.0-.3 on the M710q).
+/// The probed ports: (bus, dev, fn, BAR0 physical base).
+pub type Found = [Option<Probe>; 4];
+
+/// Scans the PCI tree (depth-bounded bridge walk) for the 82580
+/// quad-port functions. The I340-T4 hangs behind a PCIe root port on
+/// bus 1 on the M710q -- a flat bus-0 scan never sees it.
 #[must_use]
 pub fn probe(uart: &mut crate::Serial<crate::RawPorts>) -> Option<[Option<Probe>; 4]> {
     let mut found = [const { None }; 4];
     let mut n = 0usize;
-    for dev in 0..32u32 {
-        for fn_ in 0..8u32 {
-            let vendor = (cfg32(0, dev, fn_, 0x00) & 0xFFFF) as u16;
-            if vendor != INTEL_VENDOR {
-                continue;
-            }
-            let device = (cfg32(0, dev, fn_, 0x02) & 0xFFFF) as u16;
-            if !I340_DEVICES.contains(&device) {
-                continue;
-            }
-            let bar0 = cfg32(0, dev, fn_, 0x10);
-            uart.write_str("I340: probe found ");
-            crate::write_hex32(uart, (dev << 3 | fn_) as u32);
-            uart.write_str(" bar0=0x");
-            crate::write_hex32(uart, bar0);
-            uart.write_str("\n");
-            if let Some(slot) = found.get_mut(n) {
-                *slot = Some(Probe {
-                    dev,
-                    fn_,
-                    bar0,
-                });
-            }
-            n += 1;
-            if n >= 4 {
-                return Some(found);
-            }
-        }
-    }
+    walk(0, 0, uart, &mut found, &mut n);
     if n == 0 {
+        uart.write_str("I340: probe found nothing\n");
         return None;
     }
-    // The found array is longer than the fills; hand back the prefix.
     Some(found)
 }
 
+fn walk(bus: u32, depth: usize, uart: &mut crate::Serial<crate::RawPorts>,
+        found: &mut [Option<Probe>; 4], n: &mut usize) {
+    if depth > 5 || *n >= 4 {
+        return;
+    }
+    for dev in 0u32..32 {
+        if crate::nvme::cfg32(bus, dev, 0x00) == 0xFFFF_FFFF {
+            continue; // absent device
+        }
+        let multi = crate::nvme::cfg32(bus, dev, 0x0C) & 0x0080_0000 != 0;
+        let funcs = if multi { 8 } else { 1 };
+        for f in 0..funcs {
+            let fbase = f * 0x800;
+            if crate::nvme::cfg32(bus, dev, fbase) == 0xFFFF_FFFF {
+                continue;
+            }
+            let vendor = (crate::nvme::cfg32(bus, dev, fbase) & 0xFFFF) as u16;
+            let device = ((crate::nvme::cfg32(bus, dev, fbase) >> 16) & 0xFFFF) as u16;
+            if vendor == INTEL_VENDOR && I340_DEVICES.contains(&device) {
+                let bar0 = crate::nvme::cfg32(bus, dev, fbase + 0x10) & 0xFFFF_FFF0;
+                uart.write_str("I340: found bus=");
+                crate::write_hex32(uart, bus);
+                uart.write_str(" dev=");
+                crate::write_hex32(uart, dev);
+                uart.write_str(" fn=");
+                crate::write_hex32(uart, f);
+                uart.write_str(" bar0=0x");
+                crate::write_hex32(uart, bar0);
+                uart.write_str("\n");
+                if let Some(slot) = found.get_mut(*n) {
+                    *slot = Some(Probe { bus, dev, fn_: f, bar0 });
+                }
+                *n += 1;
+                continue;
+            }
+            // PCI-to-PCI bridge: recurse into the secondary bus.
+            let header = (crate::nvme::cfg32(bus, dev, fbase + 0x0C) >> 16) & 0x7F;
+            if header == 1 {
+                let sec = ((crate::nvme::cfg32(bus, dev, fbase + 0x18) >> 8) & 0xFF) as u32;
+                if sec > bus {
+                    walk(sec, depth + 1, uart, found, n);
+                }
+            }
+        }
+    }
+}
 /// The 82580 link bring-up: CTRL.RST (the self-clearing soft reset),
 /// then CTRL.SLU, then the bounded wait for STATUS.LU. Returns the
 /// final CTRL/STATUS pair (the LU bit is STATUS bit 1).
