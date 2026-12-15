@@ -3,13 +3,8 @@
 [build]
 target = "x86_64-unknown-none"
 
-[target.x86_64-unknown-none]
-linker = "rust-lld"
-rustflags = [
-    "-C", "link-arg=-T",
-    "-C", "link-arg=kern.ld",
-    "-C", "link-arg=--nmagic",
-    "-C", "link-arg=--no-relax",
-    "-C", "link-arg=--no-pie",
-    "-C", "link-arg=-static",
-]
+# The link script + flags are EMITTED BY build.rs from
+# OMNIOSK_LINK_SCRIPT (kern-native.ld for the native gate, kern.ld for
+# the mb2/identity gates). Do not re-add target rustflags here: env
+# RUSTFLAGS and config rustflags both applied at once broke the host
+# build script's link (measured 2026-12-15).

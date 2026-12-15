@@ -189,7 +189,12 @@ static AP_DONE: [core::sync::atomic::AtomicBool; 32] =
     [const { core::sync::atomic::AtomicBool::new(false) }; 32];
 static AP_HEAD: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static AP_TAIL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-/// Successful SBE decodes per AP.
+/// Successful SBE decodes per AP. NOTE: this counts DECODE EVENTS,
+/// not unique frames -- the smoke's pre-fill + self-test may feed the
+/// same pool slot twice across rounds, and the steal path migrates
+/// slots between APs. The per-AP split is deliberately uneven under
+/// stealing; the total across APs is the decode count that matters
+/// (the RX beacon's `apdec=` field).
 #[no_mangle]
 pub static AP_DECODE: [core::sync::atomic::AtomicU64; 3] =
     [const { core::sync::atomic::AtomicU64::new(0) }; 3];

@@ -25,3 +25,8 @@ kernels/omniosk-kernel/tests/*.img
 kernels/omniosk-kernel/target-native/
 kernels/omniosk-kernel/target-native/
 /.cargo/config.toml
+# The KERNEL crate's build config is tracked: it pins the none target
+# for CI (the qemu gates build the kernel binary) and carries no
+# absolute paths (the O-3 sweep's concern was the CARGO_TARGET_DIR
+# absolute path, not target-scoped rustflags).
+!/kernels/omniosk-kernel/.cargo/config.toml

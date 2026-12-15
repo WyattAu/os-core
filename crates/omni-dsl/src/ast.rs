@@ -30,6 +30,16 @@ impl Width {
             Width::U32 => 4,
         }
     }
+
+    /// The byte count as `u16` (a register width never exceeds it).
+    #[must_use]
+    pub const fn bytes_u16(self) -> u16 {
+        match self {
+            Width::U8 => 1,
+            Width::U16 => 2,
+            Width::U32 => 4,
+        }
+    }
 }
 
 /// One field line: `name: offset access writer width` (`-` for the

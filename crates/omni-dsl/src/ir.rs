@@ -36,24 +36,22 @@ pub struct RegBlock<'a> {
 /// # Errors
 /// [`DslError::Overlap`] when two fields share any byte.
 pub fn lower<'a>(stmts: &'a [Option<Stmt<'a>>; 32]) -> Result<RegBlock<'a>, DslError> {
-    let mut fields = [None; 32];
+    let mut fields = [None::<Field<'a>>; 32];
     let mut size = 0u16;
-    let mut used = [false; 256];
     for (n, s) in stmts.iter().flatten().enumerate() {
-        let end = usize::from(s.offset) + s.width.bytes();
-        if end > used.len() {
-            return Err(DslError::Overlap);
-        }
-        for u in used
-            .get_mut(usize::from(s.offset)..end)
-            .ok_or(DslError::Overlap)?
-        {
-            if *u {
+        // Overlap against the ACCEPTED fields pairwise (no fixed-size
+        // window: the 82580's ring registers sit at 0x2800/0x3800, far
+        // beyond the RTL8168's 0x100-byte block -- a fixed 256-byte
+        // `used` array returned Overlap for every field above 0x100,
+        // measured 2026-12-15).
+        let end = s.offset.saturating_add(u16::try_from(s.width.bytes()).unwrap_or(u16::MAX));
+        for prev in fields.iter().take(n).filter_map(|f| f.as_ref()) {
+            let p_end = prev.offset.saturating_add(prev.width.bytes_u16());
+            if s.offset < p_end && end > prev.offset {
                 return Err(DslError::Overlap);
             }
-            *u = true;
         }
-        size = size.max(u16::try_from(end).unwrap_or(u16::MAX));
+        size = size.max(end);
         if let Some(slot) = fields.get_mut(n) {
             *slot = Some(Field {
                 name: s.name,
