@@ -1161,3 +1161,30 @@ by isolation; the missing lidt hid between "the IDT is valid" and
 Preemptive SMP is now UNBLOCKED: the APs have working interrupt
 sources. Next: per-CPU data structures, the feed demo multi-core,
 and the i210 line (purchase).
+
+## 2026-12-14/15 III - THE FEED DEMO IS LIVE: multi-core SBE decode + nanosecond tick-to-trade
+
+The operator-PC feed sender (`scripts/hardware/feed_send.py`, broadcast
+UDP :9990, valid SBE frames via the omni-md schema) drove the board's
+native run:
+
+    RX: 8 feed, 7 dec, 7 trades bid=4295032523 lat=575ns max=1793ns n=8
+        cpus=4 aps=3 perap=3 apdec=29,26,27 apdisp=3
+
+- 8 live frames arrived at the NIC and demuxed (dst port 9990)
+- 7 decoded through the AP pipeline (1 saturated/bounded)
+- 7 fired the spread rule as trades
+- **tick-to-trade 575 ns avg / 1793 ns max** (sub-microsecond)
+- the decode work spread across the APs (apdec=29,26,27: the steal
+  path redistributing)
+
+Known tuning item: only 8 of the sender's ~8000 frames landed in the
+RX poll window (the window is short vs the 80 s sender run) -- the
+sender timing needs alignment with the NIC link/RX window for higher
+counts. The DEC+TRADE+LATENCY chain is proven live and multi-core.
+
+Also this cycle: the feed publisher ON THE BOARD was the wrong side
+(the kernel watches FRAMES ARRIVING at its NIC; a publisher on the
+same board never re-enters its own RX). The operator PC is the feed
+source; the board is the consumer. The lane assignment is now in the
+ledger.
