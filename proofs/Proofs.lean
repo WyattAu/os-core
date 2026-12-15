@@ -558,6 +558,56 @@ example : rate_step 1 2 = 2 := by decide
 #print axioms dedupe_seen_complete
 #print axioms collar_products_fit_u128
 #print axioms rate_step_bounded
+/-! ## Boot-path model (the K3/P3 headline, first slice) -/
+
+/-- The boot stages as data: the model the kernel's CMOS breadcrumbs
+mirror (stage byte at 0x3E). -/
+inductive BootStage where
+  | entry | mpPublished | heapOk | mmioMapped | timerOn | nicOk | persist | exit
+  deriving DecidableEq, Repr
+
+/-- The boot order's stage index (order matters: declared before its
+users so the decidability instances resolve). -/
+def stageIndex : BootStage → Nat
+  | .entry => 0 | .mpPublished => 1 | .heapOk => 2 | .mmioMapped => 3
+  | .timerOn => 4 | .nicOk => 5 | .persist => 6 | .exit => 7
+
+/-- The stage ordering: a boot may only advance forward. -/
+def nextStage : BootStage → Option BootStage
+  | .entry => some .mpPublished
+  | .mpPublished => some .heapOk
+  | .heapOk => some .mmioMapped
+  | .mmioMapped => some .timerOn
+  | .timerOn => some .nicOk
+  | .nicOk => some .persist
+  | .persist => some .exit
+  | .exit => none
+
+/-- Theorem of record: stage transitions are forward-only (the
+anti-regression property the CMOS needle relies on: a needle byte
+proves every earlier stage completed). -/
+theorem nextStage_forward (s t : BootStage) (h : nextStage s = some t) :
+    stageIndex s < stageIndex t := by
+  cases s <;> cases t <;>
+    first
+      | simp [nextStage, stageIndex] at h ⊢ <;> omega
+      | contradiction
+
+/-- Theorem of record: the exit stage is terminal. -/
+theorem exit_terminal : nextStage .exit = none := rfl
+
+/-- Theorem of record: every stage's successor has the next index
+(the chain is exactly the boot order, no gaps). -/
+theorem nextStage_index_succ (s : BootStage) (h : nextStage s = some t) :
+    stageIndex t = stageIndex s + 1 := by
+  cases s <;> cases t <;>
+    first
+      | simp [nextStage, stageIndex] at h ⊢ <;> omega
+      | contradiction
+
+example : nextStage .heapOk = some .mmioMapped := rfl
+example : nextStage .exit = none := rfl
+example : stageIndex .timerOn = 4 := by decide
 #print axioms terminal_absorbs
 #print axioms fill_bounded
 #print axioms leaves_decomp
