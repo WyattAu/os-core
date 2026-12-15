@@ -27,3 +27,106 @@ pub const INTEL_VENDOR: u16 = 0x8086;
 /// The 82580 quad-port copper device ids (the I340-T4 is one of these;
 /// verify the exact id on the bus at probe time).
 pub const I340_DEVICES: [u16; 2] = [0x150e, 0x151d];
+
+// ---- raw bus access (the ADR-0013 boundary, driver-local) ----
+
+fn out32(port: u16, v: u32) {
+    // SAFETY: I/O port write, kernel-only module (ADR-0013).
+    unsafe {
+        core::arch::asm!("out dx, eax", in("dx") port, in("eax") v);
+    }
+}
+
+fn in32(port: u16) -> u32 {
+    // SAFETY: I/O port read, kernel-only module (ADR-0013).
+    let v: u32;
+    unsafe {
+        core::arch::asm!("in eax, dx", out("eax") v, in("dx") port);
+    }
+    v
+}
+
+/// The CONFIG_ADDRESS/CONFIG_DATA pair (bus 0 is all we need: the
+/// M710q's NIC sits at 01:00.x).
+const CF8: u16 = 0xCF8;
+const CFC: u16 = 0xCFC;
+
+fn cfg32(bus: u32, dev: u32, fn_: u32, off: u32) -> u32 {
+    let addr = 0x8000_0000 | (bus << 16) | (dev << 11) | (fn_ << 8) | (off & 0xFC);
+    out32(CF8, addr);
+    in32(CFC)
+}
+
+/// One probed port: the PCI address and its BAR0 (the MMIO register
+/// file's physical base).
+#[derive(Clone, Copy, Debug)]
+pub struct Probe {
+    /// The PCI segment path (bus 0, dev, fn).
+    pub dev: u32,
+    pub fn_: u32,
+    /// BAR0's physical base (the 512 KiB register file).
+    pub bar0: u32,
+}
+
+impl Probe {
+    /// CTRL/STATUS readable through the identity map? The probe does
+    /// NOT map anything: the first CTRL read IS the Limine base-rev-0
+    /// mapping experiment (RAM-only vs full sub-4GiB).
+    ///
+    /// # Safety
+    /// Reads the device's MMIO CTRL register through the identity map.
+    /// A fault here is caught by the memory-only AP fault gates and
+    /// the CMOS needle (the instrument ladder).
+    pub unsafe fn read_ctrl_status(&self) -> Option<(u32, u32)> {
+        let base = self.bar0 & 0xFFFF_FFF0; // strip the BAR's space bits
+        let ctrl = (base + 0x0000) as *const u32;
+        let status = (base + 0x0008) as *const u32;
+        Some((
+            ctrl.read_volatile(),
+            status.read_volatile(),
+        ))
+    }
+}
+
+/// Scans bus 0 for the 82580 quad-port functions and returns their
+/// BAR0s. The four functions enumerate as separate bus devices
+/// (01:00.0-.3 on the M710q).
+#[must_use]
+pub fn probe(uart: &mut crate::Serial<crate::RawPorts>) -> Option<[Option<Probe>; 4]> {
+    let mut found = [const { None }; 4];
+    let mut n = 0usize;
+    for dev in 0..32u32 {
+        for fn_ in 0..8u32 {
+            let vendor = (cfg32(0, dev, fn_, 0x00) & 0xFFFF) as u16;
+            if vendor != INTEL_VENDOR {
+                continue;
+            }
+            let device = (cfg32(0, dev, fn_, 0x02) & 0xFFFF) as u16;
+            if !I340_DEVICES.contains(&device) {
+                continue;
+            }
+            let bar0 = cfg32(0, dev, fn_, 0x10);
+            uart.write_str("I340: probe found ");
+            crate::write_hex32(uart, (dev << 3 | fn_) as u32);
+            uart.write_str(" bar0=0x");
+            crate::write_hex32(uart, bar0);
+            uart.write_str("\n");
+            if let Some(slot) = found.get_mut(n) {
+                *slot = Some(Probe {
+                    dev,
+                    fn_,
+                    bar0,
+                });
+            }
+            n += 1;
+            if n >= 4 {
+                return Some(found);
+            }
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    // The found array is longer than the fills; hand back the prefix.
+    Some(found)
+}

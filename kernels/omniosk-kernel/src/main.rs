@@ -670,6 +670,7 @@ core::arch::global_asm!(
     "    jmp 1b",
 );
 mod ap_stack;
+mod i340;
 mod nvme;
 mod percpu;
 mod rtl8168;
@@ -3072,6 +3073,35 @@ extern "C" fn kernel_main() -> ! {
     // forever on real hardware — the hang the CMOS stage byte pinned
     // at NIC_OK. The QEMU gates never caught it: their boot paths have
     // no RTL8168, so the probe fails and the beacon never runs.
+    // The I340-T4 probe (the data-plane NIC, ADR-0024): the 82580 quad
+    // on bus 0. The CTRL/STATUS reads are the Limine identity-map
+    // experiment (device MMIO below 4 GiB: mapped or faulted -- the
+    // memory-only fault gates catch a fault and the CMOS needle
+    // carries it).
+    let i340_probe = i340::probe(&mut uart);
+    match i340_probe {
+        Some(probes) => {
+            uart.write_str("I340: ");
+            uart.write_str("quad found, reading CTRL/STATUS\n");
+            for p in probes.iter().flatten() {
+                // SAFETY: the datasheet-defined registers; the read is
+                // the mapping experiment itself.
+                let (ctrl, status) = unsafe { p.read_ctrl_status() }
+                    .unwrap_or((u32::MAX, u32::MAX));
+                uart.write_str("I340: fn");
+                crate::write_hex32(&mut uart, p.fn_);
+                uart.write_str(" CTRL=0x");
+                crate::write_hex32(&mut uart, ctrl);
+                uart.write_str(" STATUS=0x");
+                crate::write_hex32(&mut uart, status);
+                uart.write_str("\n");
+            }
+        }
+        None => {
+            uart.write_str("I340: probe found nothing\n");
+        }
+    }
+
     // The keystone moment: the Lean-proved descriptor ring, bare metal.
     let ring: SpscRing<8> = SpscRing::new();
     let mut failed = false;
