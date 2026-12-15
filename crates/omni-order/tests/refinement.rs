@@ -68,7 +68,10 @@ fn full_fill_iff() {
     let mut b = Book::new();
     let _ = b.on_new(1, 100);
     let _ = b.on_event(1, Event::Fill { qty: 99 });
-    assert_eq!(b.get(1).map(omni_order::order_state::Order::leaves_qty), Some(1));
+    assert_eq!(
+        b.get(1).map(omni_order::order_state::Order::leaves_qty),
+        Some(1)
+    );
     assert_eq!(
         b.on_event(1, Event::Fill { qty: 2 }),
         Err(omni_order::order_state::BookError::OverFill)
@@ -77,5 +80,8 @@ fn full_fill_iff() {
         b.on_event(1, Event::Fill { qty: 1 }),
         Ok(OrderState::Filled)
     );
-    assert_eq!(b.get(1).map(omni_order::order_state::Order::leaves_qty), Some(0));
+    assert_eq!(
+        b.get(1).map(omni_order::order_state::Order::leaves_qty),
+        Some(0)
+    );
 }

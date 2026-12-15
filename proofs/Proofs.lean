@@ -675,3 +675,14 @@ satisfies the invariant (the fix: lidt before sti). -/
 theorem sti_safe_with_idt : StiSafe ⟨true, true⟩ := fun _ => rfl
 
 example : StiSafe ⟨true, false⟩ := fun _ => rfl
+#print axioms terminal_absorbs
+#print axioms fill_bounded
+#print axioms leaves_decomp
+#print axioms full_fill_iff
+#print axioms nextStage_forward
+#print axioms exit_terminal
+#print axioms nextStage_index_succ
+#print axioms apNext_forward
+#print axioms parked_terminal
+#print axioms sti_unsafe_without_idt
+#print axioms sti_safe_with_idt
