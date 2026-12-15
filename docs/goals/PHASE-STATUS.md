@@ -1210,3 +1210,26 @@ hardware-raw-clock, IEEE 1588 "Precise" qualifier. Four /dev/ptp*
 devices (ptp0-3 on 0000:01:00.0-3). The ADR-0026 PTP tranche's
 hardware base is confirmed; the tick store's hardware-stamp column
 and the servo both proceed.
+
+### The register layer exonerated at the BINARY level (2026-12-15)
+
+The bisect's blind spot found and closed: the earlier main.rs-only
+sweeps kept the RTL8168 driver at HEAD (the DSL-generated register
+layer) in EVERY variant — untested. The decisive test: HEAD's main.rs
++ the PRE-DSL rtl8168.rs (the hand-written register layer, 901 lines
+vs the current 700+). Result: the built binary is BIT-IDENTICAL to
+the DSL version's (sha 3ae15693 both) — the port_block! accessors
+inline to the same in/out instructions as the hand-written w8/r8.
+
+Consequence: the register layer is exonerated at the machine-code
+level. The hardware wedge on the current build (3ae15693) is in
+main.rs's own changes vs the 44-cycle-proven build: the pipeline
+(decode_frame -> the AP rings), the per-CPU areas, the steal path,
+the instrumentation, the AP-stack exclusion — the bisect window
+narrows to exactly those.
+
+Next session's first cycle: the serial capture LIVE (the udev rule
+installed), the sender timed to the RX window, the current build —
+the wedge (if it recurs) is captured live with the trace markers +
+the recorder, and the main.rs bisect continues against a LIVE
+capture instead of post-hoc logs.
