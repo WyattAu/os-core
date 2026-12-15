@@ -1202,3 +1202,11 @@ ADR-0024's requirements all met (public 82580 datasheet, HW 1588, MSI-X,
 x4 low-profile). The driver tranche (the DSL descriptor against the
 82580 datasheet, the register accessors, the link bring-up) starts the
 next session on this silicon.
+
+### I340-T4 acceptance, part 2: the PTP hardware clock confirmed (2026-12-15)
+
+`ethtool -T enp1s0f0`: hardware-transmit, hardware-receive,
+hardware-raw-clock, IEEE 1588 "Precise" qualifier. Four /dev/ptp*
+devices (ptp0-3 on 0000:01:00.0-3). The ADR-0026 PTP tranche's
+hardware base is confirmed; the tick store's hardware-stamp column
+and the servo both proceed.
