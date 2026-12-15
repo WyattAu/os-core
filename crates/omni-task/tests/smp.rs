@@ -34,17 +34,18 @@ proptest! {
     /// The dispatch sequence is a pure function of the script: two
     /// identical instances produce identical traces.
     #[test]
-    fn deterministic(seed in 0u64..1000) {
+    #[allow(clippy::unreadable_literal)]
+fn deterministic(seed in 0u64..1000) {
         fn trace(seed: u64) -> [Option<&'static str>; 16] {
             let mut s: SmpScheduler<4, 4> = SmpScheduler::new();
             let mut x = seed;
             let mut out = [None; 16];
-            for k in 0..16 {
+            for slot in &mut out {
                 x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 if x % 3 == 0 {
                     let _ = s.spawn((x % 4) as usize, "t", cont);
                 }
-                out[k] = s.tick((x % 4) as usize);
+                *slot = s.tick((x % 4) as usize);
             }
             out
         }
