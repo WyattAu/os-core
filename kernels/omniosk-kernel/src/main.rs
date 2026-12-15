@@ -325,7 +325,24 @@ extern "C" fn ap_main(ap_index: u64) -> ! {
             if AP_STOP.load(Ordering::Relaxed) {
                 break;
             }
-            if let Some(slot) = ring.try_pop() {
+            let mut slot = ring.try_pop();
+            if slot.is_none() {
+                // Steal-on-empty: our ring drained, but another AP's
+                // may still hold work (an uneven split). Single
+                // rotation over the peers, bounded.
+                for step in 1..3 {
+                    let peer = (idx + step) % 3;
+                    // SAFETY: static mut rings, initialized pre-publish.
+                    let peer_ring = unsafe {
+                        (*core::ptr::addr_of!(AP_RIN))[peer].as_ref()
+                    };
+                    if let Some(taken) = peer_ring.and_then(|r| r.try_pop()) {
+                        slot = Some(taken);
+                        break;
+                    }
+                }
+            }
+            if let Some(slot) = slot {
                 // SAFETY: the BSP wrote the frame before pushing its
                 // slot (the ring's Release orders it); the slot is
                 // ours until we mark the result done.
