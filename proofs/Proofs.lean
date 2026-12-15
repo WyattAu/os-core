@@ -645,7 +645,33 @@ def goGate (go : Bool) : ApStep → Prop
 
 example : apNext .waitGo = some .claimed := rfl
 example : apNext .parked = none := rfl
-#print axioms terminal_absorbs
-#print axioms fill_bounded
-#print axioms leaves_decomp
-#print axioms full_fill_iff
+/-! ## The AP interrupt-enable invariant (the perap root cause, formally stated) -/
+
+/-- The AP bring-up state: has the kernel's IDT been loaded (lidt),
+and are interrupts enabled (sti)? -/
+structure ApIntState where
+  idtLoaded : Bool
+  interruptsOn : Bool
+
+
+/-- The invariant: an AP must not enable interrupts unless the kernel's
+IDT is loaded. Violation: the first timer tick looks up IDT entry
+0x51 in Limine's IDTR -- no gate -- #GP with error code
+(index 0x51, IDT bit) = 0x28a, #DF, triple fault, machine reset
+(the measured perap wedge). -/
+def StiSafe : ApIntState → Prop
+  | s => s.interruptsOn = true → s.idtLoaded = true
+
+/-- Theorem of record: a state with interrupts on and no IDT loaded
+violates the invariant (the formal statement of the measured wedge). -/
+theorem sti_unsafe_without_idt :
+    ¬ StiSafe ⟨false, true⟩ := by
+  intro h
+  simp only [StiSafe] at h
+  exact absurd (h trivial) (by decide)
+
+/-- Theorem of record: a state with interrupts on and the IDT loaded
+satisfies the invariant (the fix: lidt before sti). -/
+theorem sti_safe_with_idt : StiSafe ⟨true, true⟩ := fun _ => rfl
+
+example : StiSafe ⟨true, false⟩ := fun _ => rfl
