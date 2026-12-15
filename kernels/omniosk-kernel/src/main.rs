@@ -141,6 +141,42 @@ fn ap_task(_: &mut TaskCtx) -> TaskFlow {
     TaskFlow::Continue
 }
 
+/// Per-AP scheduler state: one Scheduler per AP, ticked by that AP's
+/// own LAPIC timer ISR (vector 0x51 -> ap_timer_isr). The LAPIC ISR
+/// runs in the AP's context, so the Scheduler access is single-owner.
+static mut AP_SCHED: [Option<Scheduler<2>>; 3] = [const { None }; 3];
+
+/// The LAPIC ISR's Rust tail: ticks this AP's scheduler. Called from
+/// the asm ISR with the AP's claimed slot index in RDI.
+#[no_mangle]
+extern "C" fn ap_timer_tick_rust(idx: usize) {
+    ap_sched_tick(idx);
+    AP_DISPATCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Ticks the per-AP scheduler from the LAPIC ISR (called by
+/// ap_timer_isr's Rust tail). `idx` is the claimed AP slot.
+fn ap_sched_tick(idx: usize) {
+    // SAFETY: single-owner per AP (each AP ticks only its own slot);
+    // initialized in ap_main before sti.
+    let sched = unsafe { (*core::ptr::addr_of_mut!(AP_SCHED))[idx % 3].as_mut() };
+    if let Some(s) = sched {
+        s.tick();
+    }
+}
+
+/// The total dispatches across the per-AP schedulers.
+fn ap_sched_dispatches() -> u64 {
+    // SAFETY: read side; Relaxed is fine for the beacon.
+    unsafe {
+        (*core::ptr::addr_of_mut!(AP_SCHED))
+            .iter()
+            .flatten()
+            .map(|s| s.dispatches())
+            .sum()
+    }
+}
+
 /// The multi-core decode pipeline (S7): per-AP SPSC work rings (BSP
 /// producer, AP consumer), a 32-slot frame/result pool, and in-order
 /// consumption on the BSP. The in-flight bound keeps the BSP off
@@ -270,11 +306,12 @@ extern "C" fn ap_main(ap_index: u64) -> ! {
             s.store(v, Ordering::Relaxed);
         }
     };
-    let mut sched: Scheduler<2> = Scheduler::new();
-    if sched.spawn("ap", ap_task).is_ok() {
-        for _ in 0..10_000 {
-            sched.tick();
-        }
+    // The per-AP scheduler: installed into AP_SCHED so THIS AP's
+    // LAPIC timer ISR ticks it (per-AP by construction: the ISR runs
+    // in this AP's context).
+    // SAFETY: single-owner (this AP's slot, initialized before sti).
+    unsafe {
+        (*core::ptr::addr_of_mut!(AP_SCHED))[idx % 3] = Some(Scheduler::new());
     }
     mark(0x20); // the scheduler round completed
     // The decode drain: until the BSP stops us at the smoke's end.
@@ -501,12 +538,27 @@ core::arch::global_asm!(
     "    iretq",
     "ap_timer_isr:",
     /* Register-preserving: an ISR that clobbers rax/rcx/rdx/r8 corrupts
-       whatever it interrupted (measured class). */
+       whatever it interrupted (measured class). The per-AP scheduler
+       tick runs in the Rust tail (ap_timer_tick_rust, called with the
+       claim index). */
     "    push rax",
     "    push rcx",
     "    push rdx",
+    "    push rsi",
+    "    push rdi",
     "    push r8",
+    "    push r9",
+    "    push r10",
+    "    push r11",
+    "    push rbx",
+    "    push rbp",
+    "    push r12",
+    "    push r13",
+    "    push r14",
+    "    push r15",
     "    lock inc qword ptr [rip + PERAP_TICKS]",
+    "    mov rdi, r12",
+    "    call ap_timer_tick_rust",
     "    mov ecx, 0x1B",
     "    rdmsr",
     "    shl rdx, 32",
@@ -514,7 +566,18 @@ core::arch::global_asm!(
     "    movabs r8, 0xfffff000",
     "    and rax, r8",
     "    mov dword ptr [rax + 0xB0], 0",
+    "    pop r15",
+    "    pop r14",
+    "    pop r13",
+    "    pop r12",
+    "    pop rbp",
+    "    pop rbx",
+    "    pop r11",
+    "    pop r10",
+    "    pop r9",
     "    pop r8",
+    "    pop rdi",
+    "    pop rsi",
     "    pop rdx",
     "    pop rcx",
     "    pop rax",
