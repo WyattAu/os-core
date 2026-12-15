@@ -2258,7 +2258,12 @@ fn task_retire(_ctx: &mut TaskCtx) -> TaskFlow {
 /// (IF is cleared inside the handler, so no reentrancy); `SCHED` is
 /// initialized once by kernel_main before `sti` and never moved.
 fn sched_isr_tick() {
-    // SAFETY: see fn docs.
+    // The PIT dispatch is CPU 0: its per-CPU area owns the legacy
+    // scheduler (the BSP tick path and the AP LAPIC ticks now share
+    // the percpu::tick_cpu model).
+    percpu::tick_cpu(0);
+    // SAFETY: see fn docs; the legacy scheduler runs alongside the
+    // per-CPU areas until the feed demo retires it.
     let sched = core::ptr::addr_of_mut!(SCHED);
     // SAFETY: see fn docs.
     if let Some(s) = unsafe { (*sched).as_mut() } {
@@ -3808,6 +3813,23 @@ extern "C" fn kernel_main() -> ! {
             &mut tag[i..],
             PERAP_TICKS.load(core::sync::atomic::Ordering::Relaxed) as usize,
         );
+        for c in b" apdec=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        for (k, c) in AP_DECODE.iter().enumerate() {
+            let _ = k;
+            i += push_dec(
+                &mut tag[i..],
+                c.load(core::sync::atomic::Ordering::Relaxed) as usize,
+            );
+            if let Some(b) = tag.get_mut(i) {
+                *b = b',';
+            }
+            i += 1;
+        }
+        // The trailing comma doubles as the field terminator; back up one.
+        i -= 1;
         for c in b" apdisp=" {
             tag[i] = *c;
             i += 1;
