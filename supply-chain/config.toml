@@ -8,6 +8,7 @@ version = "0.10"
 # with the registry versions, so vet requires the audit-as-crates-io
 # declaration per crate (the crates.io copies are the estate's own
 # release-train artifacts).
+
 [policy.omni-block]
 audit-as-crates-io = false
 [policy.omni-cap]
