@@ -206,22 +206,19 @@ impl Nic {
     /// the healthy driver value echoes 0x0f.
     #[must_use]
     pub fn txcfg_b1(&self) -> u8 {
-        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        (regs.txconfig() >> 8) as u8
+        (self.r32(REG_TXCONFIG) >> 8) as u8
     }
 
     /// ChipCmd readback (echo: RE|TE must be set after rx_start).
     #[must_use]
     pub fn chipcmd(&self) -> u8 {
-        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        regs.cr()
+        self.r8(REG_CR)
     }
 
     /// RxConfig byte 0 echo: the accept bits (AB|AMC|ACP want 0x0E).
     #[must_use]
     pub fn rxcfg_echo(&self) -> u8 {
-        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        regs.rxcfg() as u8
+        self.r32(REG_RXCFG) as u8
     }
 
     /// Missed-packet counter low byte (register 0x4C, count in bits
@@ -230,8 +227,7 @@ impl Nic {
     /// received at all.
     #[must_use]
     pub fn missed_lo(&self) -> u8 {
-        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        regs.mpc() as u8
+        self.r32(REG_MPC) as u8
     }
 
     /// GPHY OCP read: register window 0xB8, OCPAR flag 0x8000_0000,
@@ -241,11 +237,10 @@ impl Nic {
         if reg > 0xFFFF {
             return None;
         }
-        let mut ocp = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        ocp.set_gphy_ocp(reg << 15);
+        self.w32(REG_GPHY_OCP, reg << 15);
         let mut spins = 0u32;
         while spins < 4_000 {
-            let v = ocp.gphy_ocp();
+            let v = self.r32(REG_GPHY_OCP);
             if v & 0x8000_0000 != 0 {
                 return Some((v & 0xFFFF) as u16);
             }
@@ -261,11 +256,10 @@ impl Nic {
         if reg > 0xFFFF {
             return false;
         }
-        let mut ocp = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        ocp.set_gphy_ocp(0x8000_0000 | (reg << 15) | u32::from(data));
+        self.w32(REG_GPHY_OCP, 0x8000_0000 | (reg << 15) | u32::from(data));
         let mut spins = 0u32;
         while spins < 4_000 {
-            if ocp.gphy_ocp() & 0x8000_0000 == 0 {
+            if self.r32(REG_GPHY_OCP) & 0x8000_0000 == 0 {
                 return true;
             }
             spins += 1;
@@ -416,12 +410,12 @@ impl Nic {
                 );
             }
         }
-        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        regs.set_rdsar_low(ring_phys as u32);
-        regs.set_rdsar_high((ring_phys >> 32) as u32);
+        self.w32(REG_RDSAR_LOW, ring_phys as u32);
+        self.w32(REG_RDSAR_HIGH, (ring_phys >> 32) as u32);
         // RxMaxSize: frames larger than a buffer are dropped by the
-        // chip; 4096 matches the buffers (one word write).
-        regs.set_rms(RX_BUF_SIZE as u16);
+        // chip; 4096 matches the buffers (word register, two bytes).
+        self.w8(REG_RMS, (RX_BUF_SIZE & 0xFF) as u8);
+        self.w8(REG_RMS + 1, (RX_BUF_SIZE >> 8) as u8);
         // RxConfig: PRESERVE the firmware-programmed value and only OR
         // in the accept bits (phys/multicast/broadcast). The first
         // attempt OVERWROTE the register with the Linux VER_40 default
@@ -429,11 +423,11 @@ impl Nic {
         // had set (bits 14-17) and the MAC went deaf: RxCfg echoed
         // 0x0e, ChipCmd 0x0c, missed counter 0, zero frames deposited
         // across a 5-minute broadcast storm. OR-in only.
-        let cfg = regs.rxcfg();
-        regs.set_rxcfg(cfg | 0x0E);
-        let cr = regs.cr();
-        regs.set_cr(cr & !CR_RE);
-        regs.set_cr(cr | CR_RE | CR_TE);
+        let cfg = self.r32(REG_RXCFG);
+        self.w32(REG_RXCFG, cfg | 0x0E);
+        let cr = self.r8(REG_CR);
+        self.w8(REG_CR, cr & !CR_RE);
+        self.w8(REG_CR, cr | CR_RE | CR_TE);
         // The PHY receiver must be un-power-gated for any of the above
         // to matter (see phy_aldps_off).
         self.phy_aldps_off();
@@ -812,12 +806,11 @@ pub fn probe(
     // left the chip polling ITS OWN old ring address — our descriptors
     // were never read (OWN never cleared, zero beacons). Toggle TE off,
     // program the ring, re-enable.
-    let mut tregs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, nic.io);
-    let cr = tregs.cr();
-    tregs.set_cr(cr & !CR_TE);
-    tregs.set_tnpds_low(ring_phys as u32);
-    tregs.set_tnpds_high(0);
-    tregs.set_cr(cr | CR_TE);
+    let cr = nic.r8(REG_CR);
+    nic.w8(REG_CR, cr & !CR_TE);
+    nic.w32(REG_TNPDS_LOW, ring_phys as u32);
+    nic.w32(REG_TNPDS_HIGH, 0);
+    nic.w8(REG_CR, cr | CR_TE);
 
     Some(nic)
 }
@@ -887,10 +880,8 @@ impl Nic {
             }
         }
 
-        // Kick the transmit ring (the DSL accessor: the hottest
-        // register in the driver).
-        let mut regs = crate::rtl_regs::Rtl8168Regs::new(crate::RawPorts, self.io);
-        regs.set_tppoll(TPPOLL_NPQ);
+        // Kick the transmit ring.
+        self.w8(REG_TPPOLL, TPPOLL_NPQ);
         self.tx_slot = (slot + 1) % RING_DESCS;
 
         // Wait (bounded) for the chip to release the slot, so the

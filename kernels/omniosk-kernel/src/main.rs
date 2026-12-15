@@ -478,22 +478,6 @@ core::arch::global_asm!(
     "    mov dword ptr [rbx], esi",
     "    lea rbx, [rip + AP_FAULT_CR2]",
     "    mov qword ptr [rbx], rcx",
-    /* CMOS push: the vector into the needle byte (0x3D), the error
-       code into 0x3C -- the standard CMOS ports, BEFORE cli/hlt, so
-       the values survive the reset and CachyOS reads them via
-       /dev/port. */
-    "    mov dx, 0x70",
-    "    mov al, 0x3D",
-    "    out dx, al",
-    "    mov dx, 0x71",
-    "    mov al, dil",
-    "    out dx, al",
-    "    mov dx, 0x70",
-    "    mov al, 0x3C",
-    "    out dx, al",
-    "    mov dx, 0x71",
-    "    mov al, sil",
-    "    out dx, al",
     "    cli",
     "    hlt",
     "    jmp ap_fault_rec",
