@@ -647,7 +647,9 @@ core::arch::global_asm!(
     "    hlt",
     "    jmp 1b",
 );
+mod ap_stack;
 mod nvme;
+mod percpu;
 mod rtl8168;
 
 /// The DSL-generated RTL8168 register accessors: `regs/rtl8168.dsl`
