@@ -1129,3 +1129,35 @@ keep digging in the kernel with the trap instruments.
 The 44-cycle hardware pass was on the REAL board firmware - the
 kernel works on real silicon. The QEMU gate is the instrument that
 regressed.
+
+## 2026-12-14 II - PERAP SOLVED: per-AP LAPIC timers live on hardware - perap=3
+
+**THE FIX WAS ONE INSTRUCTION**: `lidt [rip + IDT_DESC]` in the AP
+stub, before `sti`. The parked AP arrives with LIMINE'S IDTR (the
+stub never loaded ours); the first timer tick then #GPs referencing
+IDT entry 0x51 (the QEMU -d int log's #GP error code 0x28a decoded:
+IDT bit set, index 0x51), #DFs, and triple-fault resets the machine.
+
+Hardware result (the M710q, one-shot cycle):
+
+    AP TICKS n=00000003
+    RX: ... cpus=4 aps=3 perap=3 apdisp=30000
+    PERSIST: PASS
+
+perap=3: all three APs take their own LAPIC timer interrupts on real
+silicon. The full smoke passed and the board returned to CachyOS
+autonomously.
+
+Why it took so long: the missing instruction produced an UNRECORDABLE
+failure (triple fault resets before any gate can run), the QEMU
+environment moved under the gate mid-investigation (the Dec 7
+edk2-ovmf/qemu upgrade), and the error-code decode that named it
+required the -d int CPU-state log -- the last instrument tried. The
+exoneration table (handler, LAPIC writes, sti, selector, segments,
+IDT contents, stack ownership, publish race) was each proven correct
+by isolation; the missing lidt hid between "the IDT is valid" and
+"the AP's IDTR is not".
+
+Preemptive SMP is now UNBLOCKED: the APs have working interrupt
+sources. Next: per-CPU data structures, the feed demo multi-core,
+and the i210 line (purchase).
