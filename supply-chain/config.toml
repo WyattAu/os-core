@@ -4,6 +4,47 @@
 [cargo-vet]
 version = "0.10"
 
+# The estate kits published to crates.io: workspace versions collide
+# with the registry versions, so vet requires the audit-as-crates-io
+# declaration per crate (the crates.io copies are the estate's own
+# release-train artifacts).
+[policy.omni-ring]
+audit-as-crates-io = false
+[policy.omni-cap]
+audit-as-crates-io = false
+[policy.omni-heap]
+audit-as-crates-io = false
+[policy.omni-io]
+audit-as-crates-io = false
+[policy.omni-md]
+audit-as-crates-io = false
+[policy.omni-md-server]
+audit-as-crates-io = false
+[policy.omni-sbe]
+audit-as-crates-io = false
+[policy.omni-task]
+audit-as-crates-io = false
+[policy.omni-tick]
+audit-as-crates-io = false
+[policy.omni-block]
+audit-as-crates-io = false
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 [[exemptions.aho-corasick]]
 version = "1.1.5"
 criteria = "safe-to-deploy"
