@@ -1265,3 +1265,27 @@ recorder, the CMOS needle, the AP_TICKS report).
 Next increment: the decode counters' per-CPU migration cleanup, then
 the driver tranche's descriptor rings (the 82580's packet-split
 format, datasheet section 4.6).
+
+### Session state (2026-12-15/16 close-out)
+
+The SMP tranche: per-AP LAPIC timers (perap=3), per-CPU areas, per-AP
+schedulers timer-ticked, steal-on-empty decode, the BSP tick unified —
+all hardware-proven. The I340-T4: accepted, the PTP hardware clock
+confirmed, the identity-map experiment answered (device MMIO below
+4 GiB IS mapped by base rev 0), the bridge-walking probe landed, the
+CTRL/STATUS register values measured and recorded.
+
+The decode pipeline: the self-test 24/24 in-order, the steal path
+redistributing by design (the per-AP split uneven), the decode-counter
+semantics documented (decode events, not unique frames).
+
+The next session opens with: the 82580 descriptor rings (the
+packet-split format, datasheet section 4.6 — the ring structures in
+the kernel), the PHY reset + link bring-up on the data-plane NIC, and
+the feed demo re-run on real ingress. The lost instrument pieces (the
+AP_GO barrier, the IDT dump, the Rust stack-switch) rebuild first —
+each a small deliberate re-add.
+
+The purchases: NONE (the I340-T4 covers the NIC tranche; the i350-T4
+adds multi-venue ports later if wanted; the FPGA tower host is years
+2-4).
