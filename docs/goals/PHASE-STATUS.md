@@ -1233,3 +1233,35 @@ installed), the sender timed to the RX window, the current build —
 the wedge (if it recurs) is captured live with the trace markers +
 the recorder, and the main.rs bisect continues against a LIVE
 capture instead of post-hoc logs.
+
+### I340-T4: the identity-map experiment ANSWERED (2026-12-16)
+
+The bridge-walking probe found the 82580 quad behind the root port on
+bus 1 (bus=1 dev=0 fns 0-7, BAR0=0xf7200000) and the CTRL/STATUS reads
+through Limine's base-revision-0 identity map WORKED:
+
+    fn0 CTRL=0x08d00241 STATUS=0x80080780 (x4 functions)
+
+The mapping answer: **device MMIO below 4 GiB IS mapped by the base
+revision 0 identity map** — the register file is accessible with no
+explicit mapping, no fault. The ADR-0023 scoping note ("device MMIO
+above 4 GiB is NOT mapped") stands; below 4 GiB the full range is
+mapped regardless of RAM/reserved classification.
+
+The measured register values (port 0, the same for all four — the
+quad shares the MAC's global state):
+- CTRL 0x08d00241: the firmware-handoff config (the reset cleared,
+  the speed/duplex bits set by the firmware's init)
+- STATUS 0x80080780: bit 31 = the PCIe-mode indicator, the link
+  fields carry the powered-down/no-cable state (no cable plugged
+  into the card's ports yet)
+
+The wedge after the reads: the run proceeded into the next stage and
+wedged there — the serial capture died with the server restart
+before the run, so the wedge point needs the next cycle's live
+capture. The instruments are all in place (the trace markers, the
+recorder, the CMOS needle, the AP_TICKS report).
+
+Next increment: the decode counters' per-CPU migration cleanup, then
+the driver tranche's descriptor rings (the 82580's packet-split
+format, datasheet section 4.6).
