@@ -12,6 +12,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod boot_stage;
+pub mod i340_desc;
 pub mod net;
 pub mod qemu_exit;
 pub mod regs;
