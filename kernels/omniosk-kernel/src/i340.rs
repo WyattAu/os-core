@@ -169,22 +169,37 @@ pub unsafe fn link_bringup(bar0: u32) -> Result<(u32, u32), &'static str> {
     const CTRL_RST: u32 = 1 << 26;
     const CTRL_SLU: u32 = 1 << 6;
     const STATUS_LU: u32 = 1 << 1;
-    // The soft reset: RST is self-clearing when the MAC resets.
-    ctrl.write_volatile(CTRL_RST);
-    let mut spins = 0u32;
-    while ctrl.read_volatile() & CTRL_RST != 0 {
-        spins += 1;
-        if spins > 2_000_000 {
-            return Err("ctrl rst timeout");
+    // NO chip-wide CTRL.RST here: the 82580's CTRL.RST resets the
+    // ENTIRE device (all four ports + the DMA engines), and the board
+    // DIED mid-reset with the NVMe sharing the same root port
+    // (measured). The firmware already initialized the MAC; SLU alone
+    // sets the link state without touching the chip reset.
+    let cur = ctrl.read_volatile();
+    ctrl.write_volatile(cur | CTRL_SLU);
+    // The bounded link-train wait: ~3 s of spins.
+    let mut waits = 0u32;
+    while status.read_volatile() & STATUS_LU == 0 {
+        waits += 1;
+        if waits > 300_000_000 {
+            // The escalation: the chip-wide RST. This resets ALL four
+            // ports — the last resort, only after SLU alone failed.
+            let cur = ctrl.read_volatile();
+            ctrl.write_volatile(cur | CTRL_RST);
+            let mut spins = 0u32;
+            while ctrl.read_volatile() & CTRL_RST != 0 {
+                spins += 1;
+                if spins > 2_000_000 {
+                    return Err("ctrl rst timeout");
+                }
+                core::hint::spin_loop();
+            }
+            let cur = ctrl.read_volatile();
+            ctrl.write_volatile(cur | CTRL_SLU);
+            break;
         }
         core::hint::spin_loop();
     }
-    // Set link up (SLU) + 1000 Mb/s full duplex (the speed bits sit in
-    // CTRL[11:10] = 10b for 1000 Mb/s on the 82580; the integrated PHY
-    // auto-negotiates the rest).
-    let cur = ctrl.read_volatile();
-    ctrl.write_volatile(cur | CTRL_SLU);
-    // The bounded link-train wait: ~3 s of spins at ~10 ns/iter.
+    // The final LU wait after the escalation path.
     let mut waits = 0u32;
     while status.read_volatile() & STATUS_LU == 0 {
         waits += 1;
