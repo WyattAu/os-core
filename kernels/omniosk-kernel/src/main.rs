@@ -3096,14 +3096,15 @@ extern "C" fn kernel_main() -> ! {
                 crate::write_hex32(&mut uart, status);
                 uart.write_str("\n");
             }
-            // The link bring-up on port 0 (fn0): the CTRL.RST soft
-            // reset, SLU, the bounded STATUS.LU wait. The timeouts are
-            // bounded — the run cannot hang on this path.
-            if let Some(p0) = probes.iter().flatten().next() {
-                uart.write_str("I340: link bring-up on fn0\n");
+            // The link bring-up on the cabled port (fn3): the
+            // CTRL.RST soft reset, SLU, the bounded STATUS.LU wait.
+            // The timeouts are bounded — the run cannot hang on this
+            // path.
+            if let Some(p3) = probes.iter().flatten().last() {
+                uart.write_str("I340: link bring-up on the cabled port\n");
                 // SAFETY: the mapping experiment proved the reads; the
                 // writes are the same mapped region (BAR0's registers).
-                let r = unsafe { i340::link_bringup(p0.bar0) };
+                let r = unsafe { i340::link_bringup(p3.bar0) };
                 match r {
                     Ok((ctrl, status)) => {
                         uart.write_str("I340: link UP ctrl=0x");
