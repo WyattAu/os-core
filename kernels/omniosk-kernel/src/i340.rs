@@ -179,6 +179,11 @@ pub unsafe fn link_bringup(bar0: u32) -> Result<(u32, u32), &'static str> {
     // run path.
     let cur = ctrl.read_volatile();
     ctrl.write_volatile(cur | CTRL_SLU);
+    // Stage needle: SLU landed, the LU poll is next. If the chip's
+    // CSR space wedges (a hung completion on the first poll read),
+    // the needle stays 0xD2 — the board's post-mortem names the
+    // stage without a serial console.
+    crate::wdt_diag(&mut crate::CmosPorts, 0xD2);
     // The bounded link-train wait: ~3 s of spins. Without a cable or
     // a link partner, the LU stays 0 and the wait times out cleanly —
     // the run continues.
@@ -186,9 +191,11 @@ pub unsafe fn link_bringup(bar0: u32) -> Result<(u32, u32), &'static str> {
     while status.read_volatile() & STATUS_LU == 0 {
         waits += 1;
         if waits > 300_000_000 {
+            crate::wdt_diag(&mut crate::CmosPorts, 0xD3);
             return Err("link train timeout (no cable/link partner?)");
         }
         core::hint::spin_loop();
     }
+    crate::wdt_diag(&mut crate::CmosPorts, 0xD3);
     Ok((ctrl.read_volatile(), status.read_volatile()))
 }

@@ -408,7 +408,7 @@ pub static mut WDT_DIAG: [u32; 4] = [0; 4];
 
 /// The breadcrumb wrapper: bumps the milestone-progress counter (the
 /// stall watchdog's input) and writes the CMOS diagnostic byte.
-fn wdt_diag(ports: &mut RawPorts, v: u8) {
+pub(crate) fn wdt_diag(ports: &mut RawPorts, v: u8) {
     MAIN_LOOP_PROGRESS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     cmos::write_diag(ports, v);
     // The boot black-box: the same byte into the trace ring (readable
@@ -2452,6 +2452,7 @@ fn timer_start() {
 
 /// THE unsafe boundary of the os-core program (ADR-0013): raw `in`/`out`.
 struct RawPorts;
+pub(crate) use RawPorts as CmosPorts;
 
 impl PortIo for RawPorts {
     fn out(&mut self, port: u16, value: u8) {
@@ -3078,6 +3079,10 @@ extern "C" fn kernel_main() -> ! {
     // experiment (device MMIO below 4 GiB: mapped or faulted -- the
     // memory-only fault gates catch a fault and the CMOS needle
     // carries it).
+    // Pre-probe needle: the MMIO probe reads follow; if a CSR read
+    // wedges the bus, the needle stays 0xD5 (vs 0xD1 = the sleep
+    // entry, 0xD2 = inside the LU poll).
+    crate::wdt_diag(&mut crate::CmosPorts, 0xD5);
     let i340_probe = i340::probe(&mut uart);
     match i340_probe {
         Some(probes) => {
