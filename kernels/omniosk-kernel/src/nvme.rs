@@ -66,11 +66,20 @@ fn wbyte(base: usize, off: usize, v: u8) {
 }
 
 /// 32-bit PCI configuration read through 0xCF8/0xCFC (bus 0).
-pub(crate) fn cfg32(bus: u32, dev: u32, off: u32) -> u32 {
-    let addr = 0x8000_0000 | (bus << 16) | (dev << 11) | (off & 0xFC);
+pub(crate) fn cfg32_fn(bus: u32, dev: u32, f: u32, off: u32) -> u32 {
+    // The CF8 CONFIG ADDRESS packs the function at bits [10:8]; the
+    // register window is [7:2]. The fn-free `cfg32` below is the fn0
+    // wrapper — calling it with an fn offset multiplied in silently
+    // aliases fn0 (measured: the quad probe read fn0's vendor ID for
+    // every function and fn0's BAR0 for every BAR).
+    let addr = 0x8000_0000 | (bus << 16) | (dev << 11) | (f << 8) | (off & 0xFC);
     let mut ports = RawPorts;
     ports.out32(0xCF8, addr);
     ports.in32(0xCFC)
+}
+
+pub(crate) fn cfg32(bus: u32, dev: u32, off: u32) -> u32 {
+    cfg32_fn(bus, dev, 0, off)
 }
 
 /// Writes a 64-byte NVMe command entry at SQ `tail`, then rings the SQ

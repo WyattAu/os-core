@@ -3101,29 +3101,25 @@ extern "C" fn kernel_main() -> ! {
                 crate::write_hex32(&mut uart, status);
                 uart.write_str("\n");
             }
-            // The link bring-up on the cabled port (fn3): the
-            // CTRL.RST soft reset, SLU, the bounded STATUS.LU wait.
-            // The timeouts are bounded — the run cannot hang on this
-            // path.
-            if let Some(p3) = probes.iter().flatten().last() {
-                uart.write_str("I340: link bring-up on the cabled port\n");
-                // SAFETY: the mapping experiment proved the reads; the
-                // writes are the same mapped region (BAR0's registers).
-                let r = unsafe { i340::link_bringup(p3.bar0) };
-                match r {
-                    Ok((ctrl, status)) => {
-                        uart.write_str("I340: link UP ctrl=0x");
-                        crate::write_hex32(&mut uart, ctrl);
-                        uart.write_str(" status=0x");
-                        crate::write_hex32(&mut uart, status);
-                        uart.write_str("\n");
-                    }
-                    Err(e) => {
-                        uart.write_str("I340: link bring-up stage failed: ");
-                        uart.write_str(e);
-                        uart.write_str("\n");
-                    }
+            // The quad link sweep: SLU on every port, ONE shared train
+            // window, the LU verdict per port. Supersedes the single-fn
+            // bring-up: four serial polls would exceed the 600 s stall
+            // watchdog, and the sweep finds the cabled port whatever
+            // the fn↔port strap.
+            uart.write_str("I340: link sweep: SLU all four, one train window\n");
+            let mut bars = [0u32; 4];
+            for (i, slot) in probes.iter().enumerate() {
+                if let Some(p) = slot {
+                    bars[i] = p.bar0;
                 }
+            }
+            let lus = unsafe { i340::link_sweep(&bars) };
+            for (i, lu) in lus.iter().enumerate() {
+                uart.write_str("I340: sweep fn");
+                crate::write_hex32(&mut uart, i as u32);
+                uart.write_str(" LU=");
+                uart.write_str(if *lu { "1 LINK UP" } else { "0" });
+                uart.write_str("\n");
             }
         }
         None => {

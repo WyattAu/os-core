@@ -120,14 +120,18 @@ fn walk(bus: u32, depth: usize, uart: &mut crate::Serial<crate::RawPorts>,
         let multi = crate::nvme::cfg32(bus, dev, 0x0C) & 0x0080_0000 != 0;
         let funcs = if multi { 8 } else { 1 };
         for f in 0..funcs {
-            let fbase = f * 0x800;
-            if crate::nvme::cfg32(bus, dev, fbase) == 0xFFFF_FFFF {
+            if crate::nvme::cfg32_fn(bus, dev, f, 0x00) == 0xFFFF_FFFF {
                 continue;
             }
-            let vendor = (crate::nvme::cfg32(bus, dev, fbase) & 0xFFFF) as u16;
-            let device = ((crate::nvme::cfg32(bus, dev, fbase) >> 16) & 0xFFFF) as u16;
+            let id = crate::nvme::cfg32_fn(bus, dev, f, 0x00);
+            let vendor = (id & 0xFFFF) as u16;
+            let device = ((id >> 16) & 0xFFFF) as u16;
             if vendor == INTEL_VENDOR && I340_DEVICES.contains(&device) {
-                let bar0 = crate::nvme::cfg32(bus, dev, fbase + 0x10) & 0xFFFF_FFF0;
+                if *n >= 4 {
+                    continue; // the quad fills the slots; extras are noise
+                }
+                let bar0 =
+                    crate::nvme::cfg32_fn(bus, dev, f, 0x10) & 0xFFFF_FFF0;
                 uart.write_str("I340: found bus=");
                 crate::write_hex32(uart, bus);
                 uart.write_str(" dev=");
@@ -144,9 +148,11 @@ fn walk(bus: u32, depth: usize, uart: &mut crate::Serial<crate::RawPorts>,
                 continue;
             }
             // PCI-to-PCI bridge: recurse into the secondary bus.
-            let header = (crate::nvme::cfg32(bus, dev, fbase + 0x0C) >> 16) & 0x7F;
+            let header =
+                (crate::nvme::cfg32_fn(bus, dev, f, 0x0C) >> 16) & 0x7F;
             if header == 1 {
-                let sec = ((crate::nvme::cfg32(bus, dev, fbase + 0x18) >> 8) & 0xFF) as u32;
+                let sec = ((crate::nvme::cfg32_fn(bus, dev, f, 0x18) >> 8)
+                    & 0xFF) as u32;
                 if sec > bus {
                     walk(sec, depth + 1, uart, found, n);
                 }
@@ -154,14 +160,16 @@ fn walk(bus: u32, depth: usize, uart: &mut crate::Serial<crate::RawPorts>,
         }
     }
 }
-/// The 82580 link bring-up: CTRL.RST (the self-clearing soft reset),
-/// then CTRL.SLU, then the bounded wait for STATUS.LU. Returns the
-/// final CTRL/STATUS pair (the LU bit is STATUS bit 1).
+/// The 82580 link bring-up: SLU, then the bounded STATUS.LU wait.
+/// Returns the final CTRL/STATUS pair (the LU bit is STATUS bit 1).
+/// Retained as the single-port primitive; the run path uses
+/// [`link_sweep`].
 ///
 /// # Safety
 /// The caller must have mapped BAR0 through the identity map (the
 /// mapping experiment in `read_ctrl_status` proves the read side
 /// before any write is attempted).
+#[allow(dead_code)] // the single-port primitive; the run path uses link_sweep
 pub unsafe fn link_bringup(bar0: u32) -> Result<(u32, u32), &'static str> {
     let base = (bar0 & 0xFFFF_FFF0) as usize;
     let ctrl = (base + 0x0000) as *mut u32;
@@ -198,4 +206,60 @@ pub unsafe fn link_bringup(bar0: u32) -> Result<(u32, u32), &'static str> {
     }
     crate::wdt_diag(&mut crate::CmosPorts, 0xD3);
     Ok((ctrl.read_volatile(), status.read_volatile()))
+}
+
+/// The quad link sweep: SLU on every port, ONE shared train window,
+/// then the LU verdict per port. Four serial per-port polls (each the
+/// 3-minute bounded timeout) would exceed the 600 s stall watchdog;
+/// the sweep also locates the cabled port whatever the fn↔port strap.
+///
+/// # Safety
+/// Same contract as [`link_bringup`]: BAR0 mapped through the
+/// identity map, the registers are the datasheet CSR space.
+pub unsafe fn link_sweep(bar0s: &[u32]) -> [bool; 4] {
+    const CTRL_SLU: u32 = 1 << 6;
+    const STATUS_LU: u32 = 1 << 1;
+    let mut lus = [false; 4];
+    // SLU every port (per-port CTRL; the chip-wide RST stays banned).
+    for &bar in bar0s.iter().take(4) {
+        if bar == 0 {
+            continue; // unfilled probe slot
+        }
+        let ctrl = ((bar & 0xFFFF_FFF0) + 0x0000) as *mut u32;
+        let cur = ctrl.read_volatile();
+        ctrl.write_volatile(cur | CTRL_SLU);
+    }
+    crate::wdt_diag(&mut crate::CmosPorts, 0xD2);
+    // One shared train window (~2 min wall at MMIO-read latency; the
+    // window exits early on the first link-up). Each iteration reads
+    // four STATUS registers, so the bound is in iterations, not reads.
+    let mut waits = 0u32;
+    while waits <= 60_000_000 {
+        let mut any = false;
+        for (i, &bar) in bar0s.iter().take(4).enumerate() {
+            if bar == 0 {
+                continue;
+            }
+            let status = ((bar & 0xFFFF_FFF0) + 0x0008) as *const u32;
+            if status.read_volatile() & STATUS_LU != 0 {
+                lus[i] = true;
+                any = true;
+            }
+        }
+        if any {
+            break;
+        }
+        waits += 1;
+        core::hint::spin_loop();
+    }
+    // Final verdict pass: a port that trained late still reports.
+    for (i, &bar) in bar0s.iter().take(4).enumerate() {
+        if bar == 0 {
+            continue;
+        }
+        let status = ((bar & 0xFFFF_FFF0) + 0x0008) as *const u32;
+        lus[i] = status.read_volatile() & STATUS_LU != 0;
+    }
+    crate::wdt_diag(&mut crate::CmosPorts, 0xD3);
+    lus
 }
