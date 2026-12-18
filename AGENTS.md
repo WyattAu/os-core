@@ -1,6 +1,7 @@
 # AGENTS.md — instructions for AI coding agents
 
-Project: **OmniRust-template** — a member of the WyattAu Omni template family.
+Project: **os-core** - sovereign OS substrate (omniosk microkernel) +
+HFT data plane, on the Omni template family.
 
 ## Non-negotiable contract
 

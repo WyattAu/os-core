@@ -1,25 +1,24 @@
-# OmniRust-template
+# os-core - sovereign OS substrate + HFT data plane
 
-Maximalist Rust **monorepo** template: cargo workspace + estate tier-a gates
-(clippy pedantic, loom, miri, llvm-cov ≥90%, cargo-deny, cargo-vet, mutation
-testing, fuzzing) + full IDE/OS integration (nix flake, dual devcontainers,
-VS Code) — part of the [WyattAu Omni template family](https://github.com/WyattAu?tab=repositories&q=omni-).
+WyattAu's microkernel development repo and dedicated-metal substrate:
 
-## Start here (after "Use this template")
+- **kernels/omniosk-kernel** - QEMU-bootable PVH kernel (Limine seam,
+  ADR-0023), i210 NIC + PTP 1588 tranches (ADR-0024/0026)
+- **Lean-verified core** - wait-free rings + capability tokens
+  (`proofs/`, REQ-OS-002/003)
+- **HFT data plane** - SBE decode, FIX 4.2/OUCH order entry, tick store
+  (`omni-md`, `omni-order`, `omni-tick`)
+- **Compilation-server capability** (ADR-0036) - the M710q board serves
+  estate builds (Phase A: distccd, opt-in; Phase B: kernel-native), the
+  same per-AP rings and schedulers that run the data plane
 
-1. Rename: `omni-core` / `omni-service` / `omni-cli` → your crate names
-   (repo name = first crate name, estate naming rule), and replace the
-   example parser in `crates/omni-core/src/text.rs` with your domain.
-2. Pick a door — all three resolve to identical toolchains:
+## Start here
 
-   | Door | Command |
-   |---|---|
-   | nix + direnv (host) | `direnv allow` |
-   | Devcontainer (image) | VS Code → *Reopen in Container* |
-   | Devcontainer (nix)  | palette → *Rebuild in Container* → pick `.devcontainer/nix/` |
-
-   No nix, no docker? `./scripts/bootstrap.sh` prints the manual path.
-3. `make ci` — must be green before your first push. CI runs exactly this.
+1. Dev environment: `direnv allow` (nix flake), or a devcontainer
+   (`.devcontainer/nix/`); no nix/docker: `./scripts/bootstrap.sh`
+2. Boot the kernel: `scripts/qemu-omniosk.sh`
+3. Gates: `make ci` - must be green before your first push (CI runs
+   exactly this; the kernel crate is excluded from workspace gates)
 
 ## Make targets
 
