@@ -41,6 +41,21 @@ sprints.
 
 Measured against the plan, not from memory:
 
+- **2026-12-18 — the data-plane NIC link is UP on hardware (NIC tranche,
+  gate 1 closed)**: the quad link sweep reports `sweep fn3 LU=1 LINK UP`
+  through the unikernel's own SLU-only bring-up (chip-wide CTRL.RST
+  banned after the measured board death). The cycle also caught a real
+  probe bug: `nvme::cfg32` had no function field, so every per-function
+  config read aliased fn0 — six phantom "functions" all reporting fn0's
+  vendor ID and BAR0, and the "fn3" bring-up actually writing fn0's
+  CSR space. Fixed with `cfg32_fn` (fn at CF8 bits [10:8]); the true
+  quad is bus 1 dev 0 fns 0-3 with four distinct 512K BARs
+  (fn0=0xf7200000, fn1=0xf7100000, fn2=0xf7080000, fn3=0xf7000000).
+  CMOS stage needles (0xD5 pre-probe / 0xD2 post-SLU / 0xD3 poll done)
+  now name any future wedge without a serial console. Next: descriptor
+  rings + first packet Rx (the formats + 9 tests are in
+  `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
+  ingress through the I340.
 - **P2 exit criteria demonstrated**: the native smoke passes on the M710q
   (NVMe, NIC, timer, task, sleep, ring, persist, `cpus=4 aps=3`), the
   boot path is no-menu and self-healing.
