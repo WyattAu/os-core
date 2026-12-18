@@ -644,3 +644,19 @@ criteria = "safe-to-run"
 [[exemptions.zmij]]
 version = "1.0.23"
 criteria = "safe-to-deploy"
+
+[[exemptions.pin-project-lite]]
+version = "0.2.19"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde_core]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+
+[[exemptions.serde_derive]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
