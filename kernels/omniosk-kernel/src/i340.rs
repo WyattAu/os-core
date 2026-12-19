@@ -317,6 +317,10 @@ pub struct RxRing {
     pub bufs_ptr: [*mut u8; RX_DESCS],
     /// The next descriptor to consume.
     pub tail: usize,
+    /// The kick toggle: the chip re-fetches ONLY on an RDT VALUE
+    /// change (a same-value write is a no-op — measured: one frame
+    /// per window), so the kick alternates RX_DESCS / RX_DESCS-1.
+    pub kick_hi: bool,
 }
 
 /// One RX poll pass: what the ring yielded and what the chip is doing.
@@ -524,7 +528,9 @@ pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<us
 /// # Safety
 /// BAR0 identity-mapped; the ring was armed by `rx_program`.
 pub unsafe fn rx_kick(bar0: u32, ring: &mut RxRing) {
-    rdt_write(bar0, ring.tail);
+    ring.kick_hi = !ring.kick_hi;
+    let v = if ring.kick_hi { RX_DESCS } else { RX_DESCS - 1 };
+    csr32_wr(bar0, REG_RDT, v as u32);
 }
 
 /// The RDT write with the wrap convention: the chip compares the RAW

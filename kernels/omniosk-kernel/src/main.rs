@@ -3188,6 +3188,7 @@ extern "C" fn kernel_main() -> ! {
                             bufs_phys,
                             bufs_ptr,
                             tail: 0,
+                            kick_hi: true,
                         };
                         // SAFETY: BAR0 identity-mapped (the probe +
                         // sweep proved reads and writes); the ring and
