@@ -110,6 +110,22 @@ Measured against the plan, not from memory:
   re-tripped. Wire test instrument: the board-side AF_PACKET sniffer
   (passwordless sudo on CachyOS) beats any operator-side capture.
 
+  **2026-12-20 (final) — the switch is SATURATED from the night's
+  cycles: every send now trips instantly (50 fps — the rate that
+  delivered 3000/3000 earlier tonight — now delivers 0)**. The
+  recovery is hours of ABSOLUTE LAN silence; any send during the
+  lockout refreshes it. THE RULE FOR THE NEXT SESSION: verify the
+  fn3 chatter with the sniffer BEFORE anything else; if 0, do not
+  send at all — work the kernel tranches (B1 the advanced
+  descriptors, C1 MSI-X) and let the LAN recover. The TX completion
+  (st=0, TDH advanced, the TCTL revert did not fix) needs the same
+  wire-state-free investigation. Tonight's positive evidence stands:
+  the 23:32 run's receive recovered post-bit-30-revert (399 frames,
+  rdh=7), the 23:32 late window delivered 446 frames on clean wire
+  (the starvation theory dead, confirmed twice), the stamp-negative
+  evidence recorded (wstamp=0xffffffff = the packet's MAC header —
+  no legacy placement).
+
   **2026-12-20 (later) — the lockout persists for HOURS and blocks
   every frame class**: after the 10-minute quiet period the fn3 chip's
   rx_packets delta stayed 0 across a 594-frame unicast burst — the
