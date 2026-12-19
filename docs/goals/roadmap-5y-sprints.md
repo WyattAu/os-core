@@ -92,6 +92,24 @@ Measured against the plan, not from memory:
   off) flowed at full rate through two bursts before the lockout
   re-tripped. Wire test instrument: the board-side AF_PACKET sniffer
   (passwordless sudo on CachyOS) beats any operator-side capture.
+
+  **2026-12-20 (later) — the lockout persists for HOURS and blocks
+  every frame class**: after the 10-minute quiet period the fn3 chip's
+  rx_packets delta stayed 0 across a 594-frame unicast burst — the
+  operator's ARP requests (broadcast) never reached fn3, so even
+  unicast delivery is unresolvable. The suppression is a hardware/
+  firmware lockout on the switch (an ASUS-class router's built-in
+  switch), not a rate limiter. THE RECOVERY IS TIME ON A QUIET LAN:
+  the observed recovery earlier tonight took ~30 minutes of silence.
+  The next session MUST first verify the chatter returned to fn3 (the
+  AF_PACKET sniffer) before any live-fire cycle, then calibrate the
+  sender's maximum safe rate (a binary search against the fn3 sniffer
+  — the trip happened at ~100 fps sustained for 35-75 s; the threshold
+  in pps or percentage is unknown), and only then run the feed windows.
+  The unicast-with-stale-ARP pattern (the operator's neighbor cache
+  pre-populated by CachyOS, the run using the stale MAC) is the
+  suppression-immune fallback: the kernel's demux matches the UDP dst
+  port regardless of the dst IP.
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception
