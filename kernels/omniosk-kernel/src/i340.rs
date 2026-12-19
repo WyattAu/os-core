@@ -332,6 +332,41 @@ pub struct RxPoll {
     pub first_err: u8,
 }
 
+/// Clears ASPM (LNKCTL bits [1:0]) on the I340's function: the PCIe
+/// link parks in L1 when the endpoint is quiescent, and the DMA wake
+/// silently fails on this platform — MMIO still answers (RDH reads 0,
+/// LU still 1) while no descriptor is ever filled (the RTL8168's
+/// driver carries the same workaround for ITS port). The endpoint's
+/// own enable bit is sufficient: ASPM needs both ends set.
+fn aspm_off(probe: &Probe) {
+    // Walk the capability list: cap pointer at 0x34, byte 0 = id,
+    // byte 1 = next; the PCIe capability is id 0x10.
+    let mut ptr = crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, 0x34)
+        & 0xFF;
+    for _ in 0..16 {
+        if ptr == 0 {
+            return;
+        }
+        let cap = crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, ptr);
+        if cap & 0xFF == 0x10 {
+            let lnkctl = ptr + 0x10;
+            let raw =
+                crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, lnkctl);
+            if raw & 0x3 != 0 {
+                crate::nvme::cfg32_fn_wr(
+                    probe.bus,
+                    probe.dev,
+                    probe.fn_,
+                    lnkctl,
+                    raw & 0xFFFF_FFFC,
+                );
+            }
+            return;
+        }
+        ptr = (cap >> 8) & 0xFF;
+    }
+}
+
 /// Arms the RX path: descriptor addresses, RDBA/RDLEN, RXDCTL (GRAN +
 /// 1-descriptor thresholds — fetch immediately), RXCTL
 /// EN|SBP|UPE|MPE|BAM (accept everything — the first-packet gate),
@@ -350,6 +385,7 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
     if cmd & 0x4 == 0 {
         crate::nvme::cfg32_fn_wr(probe.bus, probe.dev, probe.fn_, 0x04, cmd | 0x4);
     }
+    aspm_off(probe);
     for i in 0..RX_DESCS {
         core::ptr::write_volatile(
             ring.ring_ptr.add(i),
