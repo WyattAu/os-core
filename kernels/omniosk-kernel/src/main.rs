@@ -3271,15 +3271,6 @@ extern "C" fn kernel_main() -> ! {
                             (*core::ptr::addr_of_mut!(I340_RX)) =
                                 Some((*p, ring));
                         }
-                        // The FIRST IGMP join: the switch's snooper
-                        // registers the port for the multicast feed
-                        // before the NVMe smoke.
-                        if let Some((txp, txr)) = (unsafe {
-                            (*core::ptr::addr_of_mut!(I340_TX)).as_mut()
-                        }) {
-                            unsafe { i340::tx_igmp_join(txp, txr) };
-                            uart.write_str("I340: igmp join sent\n");
-                        }
                         // The TX echo's pages: the ring + the buffer.
                         match (heap.alloc(), heap.alloc()) {
                             (Ok(ra), Ok(rb))
@@ -3316,6 +3307,15 @@ extern "C" fn kernel_main() -> ! {
                                 }
                             }
                             _ => {}
+                        }
+                        // The FIRST IGMP join: the switch's snooper
+                        // registers the port for the multicast feed
+                        // before the NVMe smoke.
+                        if let Some((txp, txr)) = (unsafe {
+                            (*core::ptr::addr_of_mut!(I340_TX)).as_mut()
+                        }) {
+                            unsafe { i340::tx_igmp_join(txp, txr) };
+                            uart.write_str("I340: igmp join sent\n");
                         }
                     }
                 }
