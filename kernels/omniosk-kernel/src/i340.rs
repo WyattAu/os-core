@@ -271,17 +271,18 @@ pub unsafe fn link_sweep(bar0s: &[u32]) -> [bool; 4] {
 /// minimum; the page alignment overshoots safely).
 pub const RX_DESCS: usize = 8;
 
-/// The 82580 receive register file (the 8257x family layout): RXCTL,
-/// RXDCTL, queue-0's RDBAL/RDBAH/RDLEN/RDH/RDT, and the packet-buffer
-/// size register (read-only evidence here — its field encoding varies
-/// across family members, so a wrong write could starve the buffer).
+/// The 82580 receive register file. The queue block is the igb-family
+/// layout at 0x28xx (validated against igb's own register dump on this
+/// board: RDBAL0=0x2800, RDLEN=0x2808, RDH=0x2810, RDT=0x2818) — the
+/// 8254x-era 0x10xx offsets alias unrelated registers here.
 const REG_RXCTL: u32 = 0x0100;
-const REG_RXDCTL: u32 = 0x0128;
-const REG_RDBAL: u32 = 0x1000;
-const REG_RDBAH: u32 = 0x1004;
-const REG_RDLEN: u32 = 0x1008;
-const REG_RDH: u32 = 0x1010;
-const REG_RDT: u32 = 0x1018;
+const REG_RXDCTL: u32 = 0x2828;
+const REG_SRRCTL: u32 = 0x280C;
+const REG_RDBAL: u32 = 0x2800;
+const REG_RDBAH: u32 = 0x2804;
+const REG_RDLEN: u32 = 0x2808;
+const REG_RDH: u32 = 0x2810;
+const REG_RDT: u32 = 0x2818;
 const REG_RXPBS: u32 = 0x3C00;
 
 // SAFETY: the caller's contract — BAR0 identity-mapped (the probe
@@ -357,11 +358,19 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
     }
     // Program the ring while receive is disabled.
     csr32_wr(probe.bar0, REG_RXCTL, csr32(probe.bar0, REG_RXCTL) & !0x1);
+    // Legacy descriptors carry no buffer-size field on this family:
+    // the size lives in SRRCTL.BSIZEPACKET, 128-byte units. 32 units
+    // = 4096 B per descriptor buffer; DROP_EN (bit 30, igb's value
+    // sets it too) drops rather than stalls when no descriptor is free.
+    csr32_wr(probe.bar0, REG_SRRCTL, 0x4000_8000);
     csr32_wr(probe.bar0, REG_RDBAL, ring.ring_phys as u32);
     csr32_wr(probe.bar0, REG_RDBAH, 0);
     csr32_wr(probe.bar0, REG_RDLEN, (RX_DESCS * 16) as u32);
-    csr32_wr(probe.bar0, REG_RXDCTL, 0x0101_0101);
-    csr32_wr(probe.bar0, REG_RXCTL, 0x0000_801B);
+    // QUEUE_ENABLE | GRAN + PTHRESH/HTHRESH/WTHRESH = 1 descriptor:
+    // fetch and DMA immediately.
+    csr32_wr(probe.bar0, REG_RXDCTL, 0x0301_0101);
+    // Accept everything: EN|SBP(bit2)|UPE|MPE|BAM.
+    csr32_wr(probe.bar0, REG_RXCTL, 0x0000_801D);
     // RDT = "beyond the last armed": all RX_DESCS descriptors are armed.
     csr32_wr(probe.bar0, REG_RDT, RX_DESCS as u32);
 }
