@@ -2012,6 +2012,12 @@ static LAT_MAX: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 static LAT_N: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// The accumulated wire-to-trade nanoseconds: the verdict's avg=
+/// (LAT_SUM/LAT_N) is the path's TYPICAL latency — LAST/MAX only
+/// named the outlier (the stopped-pipeline handshake's 2.5 s timeout
+/// in the late window hid 501 clean samples, measured).
+static LAT_SUM: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
 /// Enabled Local APICs from the ACPI MADT (SMP scaffolding: the AP
 /// boot tranche starts APs by these IDs).
 static CPU_COUNT: core::sync::atomic::AtomicUsize =
@@ -2136,6 +2142,7 @@ fn feed_handle(buf: &[u8; 2048], n: usize) {
         LAT_LAST.store(ns, Ordering::Relaxed);
         LAT_MAX.fetch_max(ns, Ordering::Relaxed);
         LAT_N.fetch_add(1, Ordering::Relaxed);
+        LAT_SUM.fetch_add(ns, Ordering::Relaxed);
     }
     LAST_BID.store(this_bid, Ordering::Relaxed);
     PREV_VALID.store(true, Ordering::Relaxed);
@@ -4201,7 +4208,15 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], LAT_N.load(Ordering::Relaxed));
-        for c in b" late=" {
+        for c in b" avg=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        let n_lat = LAT_N.load(Ordering::Relaxed);
+        let sum = LAT_SUM.load(Ordering::Relaxed);
+        let avg = if n_lat > 0 { sum / n_lat as u64 } else { 0 };
+        i += push_dec(&mut tag[i..], avg as usize);
+        for c in b"ns late=" {
             tag[i] = *c;
             i += 1;
         }

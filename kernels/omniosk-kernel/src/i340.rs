@@ -364,6 +364,17 @@ fn aspm_off_fn(bus: u32, dev: u32, f: u32) {
             if raw & 0x3 != 0 {
                 crate::nvme::cfg32_fn_wr(bus, dev, f, lnkctl, raw & 0xFFFF_FFFC);
             }
+            // L1 substates (LNKCTL2, cap+0x28, PCIe rev 2+): the
+            // L1.1/L1.2 enables ride OUTSIDE LNKCTL's ASPM bits — a
+            // LnkCtl-only clear leaves the power-management hardware
+            // armed (the starvation survived the both-ends LnkCtl
+            // clear, measured: late=3 of 501). Clear the substate
+            // enables at bits [11:8].
+            let lnkctl2 = ptr + 0x28;
+            let raw2 = crate::nvme::cfg32_fn(bus, dev, f, lnkctl2);
+            if raw2 & 0xF00 != 0 {
+                crate::nvme::cfg32_fn_wr(bus, dev, f, lnkctl2, raw2 & 0xFFFF_F0FF);
+            }
             return;
         }
         ptr = (cap >> 8) & 0xFF;
