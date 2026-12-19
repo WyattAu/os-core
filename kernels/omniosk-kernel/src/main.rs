@@ -2160,6 +2160,15 @@ static I340_FEED: core::sync::atomic::AtomicUsize =
 /// (ASPM) was the whole story; a collapse means deeper arbitration.
 static I340_FEED_LATE: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// Frames the RTL8168's ring yielded during the feed window (the
+/// peer-vantage wire instrument), and how many carried the echo's
+/// DEADBEEF marker: fn3 TXs the echo, the switch floods to the RTL's
+/// port — the RTL seeing it proves fn3's TX reached the wire AND the
+/// switch delivered it.
+static RTL_SEEN: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+static RTL_ECHO: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 /// The I340 TX handoff (the echo's one-frame ring + buffer).
 static mut I340_TX: Option<(i340::Probe, i340::TxRing)> = None;
 /// The echoed-and-returned frames: the wire-level TX proof — the
@@ -3470,6 +3479,30 @@ extern "C" fn kernel_main() -> ! {
                 }
                 unsafe { i340::rx_kick(probe.bar0, ring) };
             }
+            // The RTL8168's ring drain (the peer-vantage wire proof):
+            // the boot thread owns the Nic until the verdict and IF is
+            // off here — no concurrent task dispatch.
+            if let Some(nic) =
+                (unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() })
+            {
+                let mut rbuf = [0u8; 2048];
+                for _ in 0..16 {
+                    match nic.rx_next(&mut rbuf) {
+                        Some(n) => {
+                            RTL_SEEN.fetch_add(1, Ordering::Relaxed);
+                            if n >= 46
+                                && rbuf[42] == 0xEF
+                                && rbuf[43] == 0xBE
+                                && rbuf[44] == 0xAD
+                                && rbuf[45] == 0xDE
+                            {
+                                RTL_ECHO.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
             let now = TIMER_TICKS.load(Ordering::Relaxed);
             if now.saturating_sub(start) >= 5000 {
                 break;
@@ -4471,6 +4504,16 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], I340_ECHO_BACK.load(Ordering::Relaxed));
+        for c in b" rtl=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], RTL_SEEN.load(Ordering::Relaxed));
+        for c in b" rtlecho=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], RTL_ECHO.load(Ordering::Relaxed));
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK I340INGRESS");
         if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
             let _ = beacon(nic, &mut uart, tag_str);
