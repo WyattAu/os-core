@@ -3254,6 +3254,47 @@ extern "C" fn kernel_main() -> ! {
         }
     }
 
+    // ---- The feed window (tranche 3): 5 s of inline polling on the
+    // boot thread, RIGHT AFTER the gate window — the ring demonstrably
+    // flows in this span (395 frames measured) and the DMA dies after
+    // the NVMe smoke hammers the shared root port (frames=3 in the
+    // late window, measured). The decode runs inline here (the AP
+    // pipeline is set up later); the sender broadcasts throughout.
+    {
+        use core::sync::atomic::Ordering;
+        uart.write_str("I340: feed window open (5s)\n");
+        let start = TIMER_TICKS.load(Ordering::Relaxed);
+        let mut buf = [0u8; 2048];
+        loop {
+            // SAFETY: BAR0 identity-mapped; the ring is armed and
+            // boot-thread-owned.
+            if let Some((probe, ring)) =
+                (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
+            {
+                while let Some(n) =
+                    (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
+                {
+                    I340_FEED.fetch_add(1, Ordering::Relaxed);
+                    feed_handle(&buf, n);
+                }
+                unsafe { i340::rx_kick(probe.bar0, ring) };
+            }
+            let now = TIMER_TICKS.load(Ordering::Relaxed);
+            if now.saturating_sub(start) >= 5000 {
+                break;
+            }
+        }
+        // Post-window head: the chip's drain rate for the verdict.
+        if let Some((probe, _ring)) =
+            (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_ref() })
+        {
+            uart.write_str("I340: post-window rdh=");
+            crate::write_hex32(&mut uart, i340::rdh_read(probe.bar0));
+            uart.write_str("\n");
+        }
+        uart.write_str("I340: feed window closed\n");
+    }
+
     // The keystone moment: the Lean-proved descriptor ring, bare metal.
     let ring: SpscRing<8> = SpscRing::new();
     let mut failed = false;
@@ -3940,56 +3981,6 @@ extern "C" fn kernel_main() -> ! {
         AP_DISPATCH.load(core::sync::atomic::Ordering::Relaxed) as u32,
     );
     uart.write_str("\n");
-    // ---- The feed window (tranche 3): 5 s of inline polling on the
-    // boot thread — the PROVEN pattern (the 395-frame gate window):
-    // rx_recv + feed_handle + one rx_kick per pass. The ISR-context
-    // poller is retired (an RDT write storm from the dispatch wedged
-    // the CSR space once, measured); the sender broadcasts throughout.
-    {
-        use core::sync::atomic::Ordering;
-        uart.write_str("I340: feed window open (5s)\n");
-        let start = TIMER_TICKS.load(Ordering::Relaxed);
-        let mut buf = [0u8; 2048];
-        // Fresh arm: a quiesced ring between the gate window and this
-        // window did not recover on same-value RDT kicks (measured,
-        // frames=0 across three cycles), so the feed window re-arms
-        // from scratch — descriptors, registers, RDT = all.
-        unsafe {
-            (*core::ptr::addr_of_mut!(I340_RX))
-                .as_mut()
-                .map(|(p, r)| i340::rx_program(p, r));
-        }
-        loop {
-            // SAFETY: BAR0 identity-mapped; the ring is armed and
-            // boot-thread-owned.
-            if let Some((probe, ring)) =
-                (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
-            {
-                while let Some(n) =
-                    (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
-                {
-                    I340_FEED.fetch_add(1, Ordering::Relaxed);
-                    feed_handle(&buf, n);
-                }
-                unsafe { i340::rx_kick(probe.bar0, ring) };
-            }
-            let now = TIMER_TICKS.load(Ordering::Relaxed);
-            if now.saturating_sub(start) >= 5000 {
-                break;
-            }
-        }
-        // Post-window head: if it moved, the chip filled descriptors
-        // and the consumption logic lost them; if it is 0, the chip
-        // never fetched (the quiesced-ring recovery question).
-        if let Some((probe, _ring)) =
-            (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_ref() })
-        {
-            uart.write_str("I340: post-window rdh=");
-            crate::write_hex32(&mut uart, i340::rdh_read(probe.bar0));
-            uart.write_str("\n");
-        }
-        uart.write_str("I340: feed window closed\n");
-    }
 
     uart.write_str("HALT (idle, 1 kHz tick)\n");
     // ---- receive summary: the last beacon reports what the ring saw
