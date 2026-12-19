@@ -3329,6 +3329,20 @@ extern "C" fn kernel_main() -> ! {
         let start = TIMER_TICKS.load(Ordering::Relaxed);
         let mut buf = [0u8; 2048];
         let mut echo_sent = false;
+        // The wire-stamp instruments: the linear drift map between
+        // SYSTIM (the chip's reception stamps) and TSC across the
+        // window.
+        let (mut first_rxstamp, mut first_consume_cyc, mut got_first) =
+            (0u64, 0u64, false);
+        let mut s_open = 0u64;
+        // SAFETY: BAR0 identity-mapped.
+        unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map(|(p, _r)| {
+                i340::rxstamp_arm(p.bar0);
+                s_open = i340::systim_read(p.bar0);
+            });
+        }
+        let c_open = rdtsc();
         loop {
             // SAFETY: BAR0 identity-mapped; the ring is armed and
             // boot-thread-owned.
@@ -3339,6 +3353,19 @@ extern "C" fn kernel_main() -> ! {
                     (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
                 {
                     I340_FEED.fetch_add(1, Ordering::Relaxed);
+                    // The wire stamp: the chip's reception time of the
+                    // FIRST frame this window (the RXSTMP latch holds
+                    // the most recent frame's stamp — read immediately
+                    // after the DD consume).
+                    if !got_first {
+                        first_rxstamp = unsafe {
+                            (*core::ptr::addr_of_mut!(I340_RX))
+                                .as_ref()
+                                .map_or(0u64, |(p, _r)| i340::rxstamp_read(p.bar0))
+                        };
+                        first_consume_cyc = rdtsc();
+                        got_first = true;
+                    }
                     // The echo-back proof: a frame carrying the
                     // DEADBEEF payload marker is THIS board's TX
                     // returning through the switch — the wire-level
@@ -3401,10 +3428,25 @@ extern "C" fn kernel_main() -> ! {
                                     i340::tx_send(tprobe, tring, &ebuf[..elen])
                                 };
                                 uart.write_str(if ok {
-                                    "DD PASS\n"
+                                    "DD PASS"
                                 } else {
-                                    "TIMEOUT\n"
+                                    "TIMEOUT"
                                 });
+                                uart.write_str(" tdh=");
+                                crate::write_hex32(
+                                    &mut uart,
+                                    i340::tdh_read(tprobe.bar0),
+                                );
+                                // SAFETY: the descriptor page is ours.
+                                let d = unsafe {
+                                    core::ptr::read_volatile(tring.ring_ptr)
+                                };
+                                uart.write_str(" st=");
+                                crate::write_hex32(
+                                    &mut uart,
+                                    u32::from(d.status),
+                                );
+                                uart.write_str("\n");
                                 echo_sent = true;
                             }
                         }
@@ -3424,6 +3466,30 @@ extern "C" fn kernel_main() -> ! {
             uart.write_str("I340: post-window rdh=");
             crate::write_hex32(&mut uart, i340::rdh_read(probe.bar0));
             uart.write_str("\n");
+        }
+        // The wire-true latency: the first frame's reception stamp in
+        // the SYSTIM domain, mapped linearly onto the TSC via the
+        // window's open/close pair (the drift-corrected map).
+        let s_close = unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX))
+                .as_ref()
+                .map_or(0u64, |(p, _r)| i340::systim_read(p.bar0))
+        };
+        let c_close = rdtsc();
+        if got_first && s_close > s_open && c_close > c_open {
+            let span_sys = s_close - s_open;
+            let span_cyc = c_close - c_open;
+            let consume_rel = first_consume_cyc.saturating_sub(c_open);
+            let rx_rel = first_rxstamp.saturating_sub(s_open);
+            let map = rx_rel.saturating_mul(span_cyc) / span_sys.max(1);
+            let lat_cyc = consume_rel.saturating_sub(map);
+            let cal = TSC_CAL.load(core::sync::atomic::Ordering::Relaxed);
+            if cal > 0 {
+                let ns = lat_cyc.saturating_mul(50_000_000) / cal;
+                uart.write_str("I340: wirelat=");
+                crate::write_hex32(&mut uart, ns.min(0xFFFF_FFFF) as u32);
+                uart.write_str("ns\n");
+            }
         }
         uart.write_str("I340: feed window closed\n");
     }

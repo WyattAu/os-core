@@ -603,6 +603,7 @@ const REG_TCTL: u32 = 0x0400;
 const REG_TDBAL: u32 = 0x3800;
 const REG_TDBAH: u32 = 0x3804;
 const REG_TDLEN: u32 = 0x3808;
+const REG_TDH: u32 = 0x3810;
 const REG_TDT: u32 = 0x3818;
 const REG_TXDCTL: u32 = 0x3828;
 const REG_SYSTIML: u32 = 0xB600;
@@ -610,6 +611,9 @@ const REG_SYSTIMH: u32 = 0xB604;
 const REG_TIMINCA: u32 = 0xB608;
 const REG_SYSTIMR: u32 = 0xB6F8;
 const REG_TSAUXC: u32 = 0xB640;
+const REG_TSYNCRXCTL: u32 = 0xB620;
+const REG_RXSTMPL: u32 = 0xB624;
+const REG_RXSTMPH: u32 = 0xB628;
 
 /// One-frame TX ring: one descriptor page (8 slots, TDLEN's 128-byte
 /// minimum granularity), one buffer page for the frame.
@@ -637,6 +641,31 @@ pub fn mac_read(bar0: u32) -> [u8; 6] {
         (hi & 0xFF) as u8,
         ((hi >> 8) & 0xFF) as u8,
     ]
+}
+
+/// The TX head index (the chip's consumption of the TX ring): TDH
+/// advancing past the sent slot = the descriptor was FETCHED, not just
+/// written back — the wire-level instrument.
+#[must_use]
+pub fn tdh_read(bar0: u32) -> u32 {
+    csr32(bar0, REG_TDH)
+}
+
+/// Arms ALL-PACKET reception timestamps: TSYNCRXCTL.EN (bit 4) +
+/// Type = 100b (bits 3:1 — time stamp all packets, datasheet 7.17.1).
+/// RXSTMPL/H then latch the SYSTIM-domain reception time of the most
+/// recent frame.
+pub fn rxstamp_arm(bar0: u32) {
+    csr32_wr(bar0, REG_TSYNCRXCTL, 0x0000_0018);
+}
+
+/// The latched reception timestamp of the most recent frame (ns,
+/// SYSTIM domain). Datasheet 7.17.3-4.
+#[must_use]
+pub fn rxstamp_read(bar0: u32) -> u64 {
+    let lo = csr32(bar0, REG_RXSTMPL) as u64;
+    let hi = csr32(bar0, REG_RXSTMPH) as u64;
+    (hi << 32) | lo
 }
 
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
@@ -667,8 +696,10 @@ pub unsafe fn tx_program(probe: &Probe, ring: &mut TxRing) {
     csr32_wr(probe.bar0, REG_TDLEN, 128);
     // QUEUE_ENABLE; the RS command bit drives the write-back.
     csr32_wr(probe.bar0, REG_TXDCTL, 0x0200_0000);
-    // EN | PSP.
-    csr32_wr(probe.bar0, REG_TCTL, 0x0000_000A);
+    // EN | PSP | CT (the collision threshold) | COLD (full-duplex:
+    // without COLD the MAC can defer forever on a FD link — the
+    // frame-never-leaves symptom class).
+    csr32_wr(probe.bar0, REG_TCTL, 0x0000_015A);
 }
 
 /// Sends ONE frame: copies it to the DMA buffer, writes slot 0's
