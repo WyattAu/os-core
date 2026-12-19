@@ -2162,12 +2162,14 @@ static I340_FEED_LATE: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 /// The I340 TX handoff (the echo's one-frame ring + buffer).
 static mut I340_TX: Option<(i340::Probe, i340::TxRing)> = None;
+/// The echoed-and-returned frames: the wire-level TX proof — the
+/// board TXs the marked frame, the switch floods it back, THIS ring
+/// receives it (no external vantage needed).
+static I340_ECHO_BACK: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 /// The captured echo frame (the feed window's first frame, payload
-/// marked with DEADBEEF so the operator-side capture can pick it out
-/// of the sender's flood).
+/// marked with DEADBEEF so re-receipt is identifiable).
 static mut ECHO_FRAME: ([u8; 2048], usize) = ([0u8; 2048], 0);
-static ECHO_HAVE: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
 
 /// Task: read LBA 0 through the `BlockDevice` trait and verify the
 /// magic. Retires after 3 successful reads; a failure retires the
@@ -3326,6 +3328,7 @@ extern "C" fn kernel_main() -> ! {
         uart.write_str("I340: feed window open (5s)\n");
         let start = TIMER_TICKS.load(Ordering::Relaxed);
         let mut buf = [0u8; 2048];
+        let mut echo_sent = false;
         loop {
             // SAFETY: BAR0 identity-mapped; the ring is armed and
             // boot-thread-owned.
@@ -3336,37 +3339,76 @@ extern "C" fn kernel_main() -> ! {
                     (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
                 {
                     I340_FEED.fetch_add(1, Ordering::Relaxed);
-                    // Capture the first frame for the TX echo (the
-                    // payload's first 4 bytes get the DEADBEEF marker
-                    // so the operator-side capture can pick the echo
-                    // out of the sender's flood).
-                    if !ECHO_HAVE.load(Ordering::Relaxed) {
-                        // SAFETY: static mut, boot thread, sole writer.
-                        let ef: &mut ([u8; 2048], usize) = unsafe {
-                            &mut *core::ptr::addr_of_mut!(ECHO_FRAME)
-                        };
+                    // The echo-back proof: a frame carrying the
+                    // DEADBEEF payload marker is THIS board's TX
+                    // returning through the switch — the wire-level
+                    // TX proof with no external vantage.
+                    if buf[42] == 0xEF
+                        && buf[43] == 0xBE
+                        && buf[44] == 0xAD
+                        && buf[45] == 0xDE
+                    {
+                        I340_ECHO_BACK.fetch_add(1, Ordering::Relaxed);
+                    }
+                    // Capture the first frame for the echo (the
+                    // payload's first 4 bytes get the marker; the
+                    // source MAC becomes this port's station address
+                    // — frames claiming an unlearned source MAC are
+                    // dropped on the switch path, measured; the UDP
+                    // checksum zeroes — a flip invalidates it and the
+                    // receiver's IP stack drops the datagram).
+                    // SAFETY: static mut, boot thread, sole writer.
+                    let ef: &mut ([u8; 2048], usize) = unsafe {
+                        &mut *core::ptr::addr_of_mut!(ECHO_FRAME)
+                    };
+                    if ef.1 == 0 && n >= 46 {
                         ef.0[..n.min(2048)]
                             .copy_from_slice(&buf[..n.min(2048)]);
                         ef.0[42] = 0xEF;
                         ef.0[43] = 0xBE;
                         ef.0[44] = 0xAD;
                         ef.0[45] = 0xDE;
-                        // The UDP checksum (frame bytes 40-41) covers
-                        // the payload — the flip invalidates it and
-                        // the receiver's IP stack drops the datagram
-                        // before any socket sees it. Zero = no
-                        // checksum (the UDP spec's escape hatch).
                         ef.0[40] = 0;
                         ef.0[41] = 0;
-                        // The source MAC becomes THIS port's station
-                        // address: a frame claiming the sender's MAC
-                        // is dropped on the switch/AP path (measured).
                         let mac = i340::mac_read(probe.bar0);
                         ef.0[6..12].copy_from_slice(&mac);
                         ef.1 = n;
-                        ECHO_HAVE.store(true, Ordering::Relaxed);
                     }
                     feed_handle(&buf, n);
+                }
+                // The wire echo: TX the marked frame once, after the
+                // first batch lands — the return trip is counted in
+                // the passes below.
+                if !echo_sent {
+                    let echo: Option<&mut ([u8; 2048], usize)> = Some(unsafe {
+                        &mut *core::ptr::addr_of_mut!(ECHO_FRAME)
+                    });
+                    if let Some(f) = echo {
+                        if f.1 > 0 {
+                            if let Some((tprobe, tring)) = (unsafe {
+                                (*core::ptr::addr_of_mut!(I340_TX)).as_mut()
+                            }) {
+                                unsafe { i340::tx_program(tprobe, tring) };
+                                let elen = f.1.min(96);
+                                let mut ebuf = [0u8; 96];
+                                ebuf[..elen].copy_from_slice(&f.0[..elen]);
+                                uart.write_str("I340: tx echo len=");
+                                crate::write_hex32(&mut uart, elen as u32);
+                                uart.write_str(" ");
+                                // SAFETY: BAR0 identity-mapped; the
+                                // ring is armed.
+                                let ok = unsafe {
+                                    i340::tx_send(tprobe, tring, &ebuf[..elen])
+                                };
+                                uart.write_str(if ok {
+                                    "DD PASS\n"
+                                } else {
+                                    "TIMEOUT\n"
+                                });
+                                echo_sent = true;
+                            }
+                        }
+                    }
                 }
                 unsafe { i340::rx_kick(probe.bar0, ring) };
             }
@@ -3386,31 +3428,11 @@ extern "C" fn kernel_main() -> ! {
         uart.write_str("I340: feed window closed\n");
     }
 
-    // ---- The TX echo + the SYSTIM smoke (the driver tranche's other
-    // half): re-transmit the captured frame with the DEADBEEF payload
-    // marker (the operator PC's capture picks it out of the sender's
-    // flood — the wire-level proof), and span 10 PIT ticks between two
-    // SYSTIM reads for the clock's drift-vs-TSC report.
+    // ---- The SYSTIM smoke: span 10 PIT ticks between two SYSTIM
+    // reads for the clock's drift-vs-TSC report (the hardware-stamp
+    // tranche's first gate).
     {
         use core::sync::atomic::Ordering;
-        if ECHO_HAVE.swap(false, Ordering::Relaxed) {
-            if let Some((probe, ring)) =
-                (unsafe { (*core::ptr::addr_of_mut!(I340_TX)).as_mut() })
-            {
-                unsafe { i340::tx_program(probe, ring) };
-                // SAFETY: static mut, boot thread, sole owner.
-                let (frame, len) =
-                    unsafe { (*core::ptr::addr_of_mut!(ECHO_FRAME)) };
-                uart.write_str("I340: tx echo len=");
-                crate::write_hex32(&mut uart, len as u32);
-                uart.write_str(" ");
-                // SAFETY: BAR0 identity-mapped; the ring is armed.
-                let ok = unsafe {
-                    i340::tx_send(probe, ring, &frame[..len.min(2048)])
-                };
-                uart.write_str(if ok { "DD PASS\n" } else { "TIMEOUT\n" });
-            }
-        }
         if let Some((probe, _ring)) =
             (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
         {
@@ -4352,6 +4374,11 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], I340_FEED_LATE.load(Ordering::Relaxed));
+        for c in b" wire=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], I340_ECHO_BACK.load(Ordering::Relaxed));
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK I340INGRESS");
         if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
             let _ = beacon(nic, &mut uart, tag_str);
