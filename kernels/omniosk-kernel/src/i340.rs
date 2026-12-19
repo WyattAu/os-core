@@ -547,20 +547,21 @@ pub unsafe fn rx_recv(
     }
     let len = d.length as usize;
     let bp = ring.bufs_ptr[ring.tail];
-    // With TSYNCRXCTL.TS set the buffer leads with the 8-byte
-    // reception timestamp (LE u64 ns, SYSTIM domain); the packet data
-    // follows. The stamp is read from the buffer and the copy skips
-    // it — the caller's offsets stay the legacy wire layout.
+    // The stamp head-read is DIAGNOSTIC: the TS placement does not
+    // exist on this silicon in legacy mode (measured: the first 8
+    // bytes are the packet's own MAC header, wstamp=0xffffffff), so
+    // the packet is copied from offset 0 — the caller's wire offsets
+    // stay exact. The per-frame stamps need the advanced descriptors.
     let mut s0 = [0u8; 8];
     for (k, b) in s0.iter_mut().enumerate() {
         // SAFETY: the buffer page is ours; DD was read before the copy.
         *b = core::ptr::read_volatile(bp.add(k));
     }
     *stamp = u64::from_le_bytes(s0);
-    let n = len.min(out.len() + 8).saturating_sub(8);
+    let n = len.min(out.len());
     for (k, b) in out.iter_mut().take(n).enumerate() {
         // SAFETY: the buffer page is ours; DD was read before the copy.
-        *b = core::ptr::read_volatile(bp.add(8 + k));
+        *b = core::ptr::read_volatile(bp.add(k));
     }
     // Re-arm: same buffer, status cleared, handed back via RDT.
     core::ptr::write_volatile(
@@ -803,10 +804,11 @@ pub unsafe fn tx_program(probe: &Probe, ring: &mut TxRing) {
     csr32_wr(probe.bar0, REG_TDLEN, 128);
     // QUEUE_ENABLE; the RS command bit drives the write-back.
     csr32_wr(probe.bar0, REG_TXDCTL, 0x0200_0000);
-    // EN | PSP | CT (the collision threshold) | COLD (full-duplex:
-    // without COLD the MAC can defer forever on a FD link — the
-    // frame-never-leaves symptom class).
-    csr32_wr(probe.bar0, REG_TCTL, 0x0000_015A);
+    // EN | PSP — the value that completed (`DD PASS st=1` across
+    // three runs). The CT/COLD addition (0x15A) STALLED the TX
+    // completion (TIMEOUT st=0, TDH advanced, measured) — the
+    // collision-distance knobs are left at reset on this FD link.
+    csr32_wr(probe.bar0, REG_TCTL, 0x0000_000A);
 }
 
 /// Sends ONE frame: copies it to the DMA buffer, writes slot 0's
