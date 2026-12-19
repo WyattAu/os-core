@@ -673,6 +673,70 @@ pub fn rxstamp_read(bar0: u32) -> u64 {
     (hi << 32) | lo
 }
 
+/// The 16-bit ones-complement checksum over `buf` (the IP header and
+/// the IGMP body share the algorithm).
+fn ones_csum(buf: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    let mut i = 0;
+    while i + 1 < buf.len() {
+        sum += u16::from_be_bytes([buf[i], buf[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < buf.len() {
+        sum += u16::from(buf[i]) as u32;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Transmits an IGMPv2 membership report (type 0x16) for the feed's
+/// multicast group 239.10.10.10: the switch's IGMP snooper registers
+/// this port as the group's receiver and forwards the multicast feed
+/// to it — without the join, snooping drops the group as unjoined and
+/// the feed windows starve (broadcast feed frames trip the switch's
+/// broadcast storm control instead — both measured 2026-12-20).
+/// Refresh at every window open: the snooper's membership timer
+/// expires the join.
+///
+/// # Safety
+/// BAR0 identity-mapped; the ring was armed by `tx_program`.
+pub unsafe fn tx_igmp_join(probe: &Probe, ring: &mut TxRing) {
+    let mut f = [0u8; 42];
+    // Ethernet: the group's multicast MAC (01:00:5e + the low 23 bits
+    // of the IP: 10.10.10 → 0a:0a:0a), our source, IPv4.
+    f[0..6].copy_from_slice(&[0x01, 0x00, 0x5e, 0x0a, 0x0a, 0x0a]);
+    f[6..12].copy_from_slice(&mac_read(probe.bar0));
+    f[12] = 0x08;
+    f[13] = 0x00;
+    // IP header (20 B): v4/IHL5, total length 28, TTL 1 (the local
+    // segment), protocol 2 = IGMP, dst the group.
+    f[14] = 0x45;
+    f[16] = 0x00;
+    f[17] = 28;
+    f[20] = 0x00;
+    f[21] = 0x00;
+    f[22] = 0x01;
+    f[23] = 0x02;
+    f[30] = 239;
+    f[31] = 10;
+    f[32] = 10;
+    f[33] = 10;
+    let ic = ones_csum(&f[14..34]);
+    f[24..26].copy_from_slice(&ic.to_be_bytes());
+    // IGMPv2 membership report: type 0x16, max response 0, the group.
+    f[34] = 0x16;
+    f[35] = 0x00;
+    f[38] = 239;
+    f[39] = 10;
+    f[40] = 10;
+    f[41] = 10;
+    let gc = ones_csum(&f[34..42]);
+    f[36..38].copy_from_slice(&gc.to_be_bytes());
+    tx_send(probe, ring, &f[..42]);
+}
+
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
 /// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
 /// completion rides the RS command bit (the per-descriptor status

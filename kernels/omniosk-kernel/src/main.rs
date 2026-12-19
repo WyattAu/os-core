@@ -3271,6 +3271,15 @@ extern "C" fn kernel_main() -> ! {
                             (*core::ptr::addr_of_mut!(I340_RX)) =
                                 Some((*p, ring));
                         }
+                        // The FIRST IGMP join: the switch's snooper
+                        // registers the port for the multicast feed
+                        // before the NVMe smoke.
+                        if let Some((txp, txr)) = (unsafe {
+                            (*core::ptr::addr_of_mut!(I340_TX)).as_mut()
+                        }) {
+                            unsafe { i340::tx_igmp_join(txp, txr) };
+                            uart.write_str("I340: igmp join sent\n");
+                        }
                         // The TX echo's pages: the ring + the buffer.
                         match (heap.alloc(), heap.alloc()) {
                             (Ok(ra), Ok(rb))
@@ -3328,6 +3337,13 @@ extern "C" fn kernel_main() -> ! {
         uart.write_str("I340: feed window open (5s)\n");
         let start = TIMER_TICKS.load(Ordering::Relaxed);
         let mut buf = [0u8; 2048];
+        // The IGMP join refresh: the snooper's membership timer
+        // expires the join; each window open re-registers the port.
+        if let Some((txp, txr)) =
+            (unsafe { (*core::ptr::addr_of_mut!(I340_TX)).as_mut() })
+        {
+            unsafe { i340::tx_igmp_join(txp, txr) };
+        }
         let mut echo_sent = false;
         // The wire-stamp instruments: the linear drift map between
         // SYSTIM (the chip's reception stamps) and TSC across the
@@ -4237,6 +4253,12 @@ extern "C" fn kernel_main() -> ! {
         uart.write_str("I340: A/B window open (5s, post-NVMe)\n");
         let start = TIMER_TICKS.load(Ordering::Relaxed);
         let mut buf = [0u8; 2048];
+        // The IGMP join refresh (same contract as the feed window).
+        if let Some((txp, txr)) =
+            (unsafe { (*core::ptr::addr_of_mut!(I340_TX)).as_mut() })
+        {
+            unsafe { i340::tx_igmp_join(txp, txr) };
+        }
         // Fresh arm: the ring may have quiesced since the early window.
         unsafe {
             (*core::ptr::addr_of_mut!(I340_RX))
