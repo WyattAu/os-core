@@ -755,7 +755,7 @@ tail exactly one slot (mod N) — the tail never skips, so a DD-cleared
 slot is never starved by an over-fast consumer. -/
 theorem i340_consume_step (tail N : Nat) (hN : 0 < N) :
     (tail + 1) % N = (tail % N + 1) % N :=
-  Nat.add_mod_right tail 1 N
+  (Nat.mod_add_mod tail N 1).symm
 
 /-- **The wrap convention never writes the disarm value**: RDT = if
 tail = 0 then N else tail is nonzero for any tail, because N > 0. A
