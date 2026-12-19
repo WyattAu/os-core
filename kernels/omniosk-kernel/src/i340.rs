@@ -283,7 +283,10 @@ const REG_RDBAH: u32 = 0x2804;
 const REG_RDLEN: u32 = 0x2808;
 const REG_RDH: u32 = 0x2810;
 const REG_RDT: u32 = 0x2818;
-const REG_RXPBS: u32 = 0x3C00;
+/// IRPBS: the internal receive packet buffer size (RO, EEPROM-loaded;
+/// the datasheet's buffer evidence register — PBS at 0x1008 reads 0
+/// on this chip while igb receives fine, it is not the knob).
+const REG_IRPBS: u32 = 0x2404;
 
 // SAFETY: the caller's contract — BAR0 identity-mapped (the probe
 // proved reads; the link sweep proved writes land on this silicon).
@@ -358,17 +361,18 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
     }
     // Program the ring while receive is disabled.
     csr32_wr(probe.bar0, REG_RXCTL, csr32(probe.bar0, REG_RXCTL) & !0x1);
-    // Legacy descriptors carry no buffer-size field on this family:
-    // the size lives in SRRCTL.BSIZEPACKET, 128-byte units. 32 units
-    // = 4096 B per descriptor buffer; DROP_EN (bit 30, igb's value
-    // sets it too) drops rather than stalls when no descriptor is free.
-    csr32_wr(probe.bar0, REG_SRRCTL, 0x4000_8000);
+    // SRRCTL.BSIZEPACKET is bits [6:0] in 1 KB units (82580 datasheet
+    // 7.10.2; igb's live 0x42000402 on this board decodes BSIZEPACKET=2
+    // for its 2048-byte buffers). 4 KB here matches the DMA buffer
+    // pages one-to-one; reserved bits stay 0 — writing them wedged the
+    // queue once already (RDH frozen, cycle 4).
+    csr32_wr(probe.bar0, REG_SRRCTL, 0x0000_0004);
     csr32_wr(probe.bar0, REG_RDBAL, ring.ring_phys as u32);
     csr32_wr(probe.bar0, REG_RDBAH, 0);
     csr32_wr(probe.bar0, REG_RDLEN, (RX_DESCS * 16) as u32);
-    // QUEUE_ENABLE | GRAN + PTHRESH/HTHRESH/WTHRESH = 1 descriptor:
-    // fetch and DMA immediately.
-    csr32_wr(probe.bar0, REG_RXDCTL, 0x0301_0101);
+    // igb's proven value on this silicon: QUEUE_ENABLE, P=8, H=8, W=4
+    // (64-byte cache-line granularity, GRAN=0).
+    csr32_wr(probe.bar0, REG_RXDCTL, 0x0204_0808);
     // Accept everything: EN|SBP(bit2)|UPE|MPE|BAM.
     csr32_wr(probe.bar0, REG_RXCTL, 0x0000_801D);
     // RDT = "beyond the last armed": all RX_DESCS descriptors are armed.
@@ -426,10 +430,10 @@ pub unsafe fn rx_poll(probe: &Probe, ring: &mut RxRing) -> RxPoll {
     out
 }
 
-/// The packet-buffer size register, for the run's evidence line: if
-/// RDH never moves, this is the first suspect (a zero buffer starves
-/// DMA regardless of everything else).
+/// The internal receive packet buffer size register, for the run's
+/// evidence line: RO, EEPROM-loaded — if RDH never moves with this
+/// nonzero, the starvation theory is dead and the ring itself is next.
 #[must_use]
 pub fn rxpbs_read(bar0: u32) -> u32 {
-    csr32(bar0, REG_RXPBS)
+    csr32(bar0, REG_IRPBS)
 }
