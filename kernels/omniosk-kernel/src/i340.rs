@@ -593,6 +593,117 @@ pub fn rdh_read(bar0: u32) -> u32 {
     csr32(bar0, REG_RDH)
 }
 
+// ---- TX + the SYSTIM clock (the driver tranche's other half) ----
+
+/// The TX queue block mirrors the RX layout at 0x38xx (the 8257x
+/// family: TDBAL/TDBAH/TDLEN/TDH/TDT/TXDCTL), TCTL at 0x0400, and the
+/// time-sync block at 0xB6xx (datasheet 7.17: SYSTIML/H 0xB600/04,
+/// TIMINCA 0xB608).
+const REG_TCTL: u32 = 0x0400;
+const REG_TDBAL: u32 = 0x3800;
+const REG_TDBAH: u32 = 0x3804;
+const REG_TDLEN: u32 = 0x3808;
+const REG_TDT: u32 = 0x3818;
+const REG_TXDCTL: u32 = 0x3828;
+const REG_SYSTIML: u32 = 0xB600;
+const REG_SYSTIMH: u32 = 0xB604;
+const REG_TIMINCA: u32 = 0xB608;
+
+/// One-frame TX ring: one descriptor page (8 slots, TDLEN's 128-byte
+/// minimum granularity), one buffer page for the frame.
+pub struct TxRing {
+    pub ring_phys: usize,
+    pub ring_ptr: *mut omniosk::i340_desc::TxDescLegacy,
+    pub buf_phys: usize,
+    pub buf_ptr: *mut u8,
+}
+
+/// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
+/// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
+/// completion rides the RS command bit (the per-descriptor status
+/// write-back), so the TXDCTL thresholds stay at reset defaults.
+///
+/// # Safety
+/// BAR0 identity-mapped; the ring/buffer are heap pages below 4 GiB.
+pub unsafe fn tx_program(probe: &Probe, ring: &mut TxRing) {
+    if let Some((b, d, f)) = parent_bridge(probe.bus) {
+        aspm_off_fn(b, d, f);
+    }
+    core::ptr::write_volatile(
+        ring.ring_ptr,
+        omniosk::i340_desc::TxDescLegacy {
+            address: 0,
+            length: 0,
+            cso: 0,
+            command: 0,
+            status: 0,
+            rsv: [0; 3],
+        },
+    );
+    csr32_wr(probe.bar0, REG_TCTL, csr32(probe.bar0, REG_TCTL) & !0x2);
+    csr32_wr(probe.bar0, REG_TDBAL, ring.ring_phys as u32);
+    csr32_wr(probe.bar0, REG_TDBAH, 0);
+    csr32_wr(probe.bar0, REG_TDLEN, 128);
+    // QUEUE_ENABLE; the RS command bit drives the write-back.
+    csr32_wr(probe.bar0, REG_TXDCTL, 0x0200_0000);
+    // EN | PSP.
+    csr32_wr(probe.bar0, REG_TCTL, 0x0000_000A);
+}
+
+/// Sends ONE frame: copies it to the DMA buffer, writes slot 0's
+/// descriptor (EOP|IFCS|RS), bumps TDT to 1, and spins (bounded) for
+/// the descriptor's DD. `false` = the completion timed out.
+///
+/// # Safety
+/// BAR0 identity-mapped; the ring was armed by `tx_program`.
+pub unsafe fn tx_send(probe: &Probe, ring: &mut TxRing, frame: &[u8]) -> bool {
+    let n = frame.len().min(2048);
+    for (k, b) in frame.iter().take(n).enumerate() {
+        core::ptr::write_volatile(ring.buf_ptr.add(k), *b);
+    }
+    core::ptr::write_volatile(
+        ring.ring_ptr,
+        omniosk::i340_desc::TxDescLegacy {
+            address: ring.buf_phys as u64,
+            length: n as u16,
+            cso: 0,
+            command: omniosk::i340_desc::tx_command::EOP
+                | omniosk::i340_desc::tx_command::IFCS
+                | omniosk::i340_desc::tx_command::RS,
+            status: 0,
+            rsv: [0; 3],
+        },
+    );
+    csr32_wr(probe.bar0, REG_TDT, 1);
+    let mut spins = 0u32;
+    while spins < 50_000_000 {
+        let d = core::ptr::read_volatile(ring.ring_ptr);
+        if d.status & omniosk::i340_desc::tx_status::DD != 0 {
+            return true;
+        }
+        spins += 1;
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// The 64-bit system time (SYSTIML/H, ns resolution): the 8 ns base
+/// clock increments it unconditionally (TIMINCA's Incvalue adds on
+/// top of the 8 ns base; 0 keeps the plain ns count). Datasheet
+/// 7.17.10-12.
+#[must_use]
+pub fn systim_read(bar0: u32) -> u64 {
+    let lo = csr32(bar0, REG_SYSTIML) as u64;
+    let hi = csr32(bar0, REG_SYSTIMH) as u64;
+    (hi << 32) | lo
+}
+
+/// Normalizes the increment: TIMINCA = 0 (the plain 8 ns/cycle base,
+/// so SYSTIM counts nanoseconds).
+pub fn systim_arm(bar0: u32) {
+    csr32_wr(bar0, REG_TIMINCA, 0);
+}
+
 /// The internal receive packet buffer size register, for the run's
 /// evidence line: RO, EEPROM-loaded — if RDH never moves with this
 /// nonzero, the starvation theory is dead and the ring itself is next.

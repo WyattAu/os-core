@@ -2160,6 +2160,14 @@ static I340_FEED: core::sync::atomic::AtomicUsize =
 /// (ASPM) was the whole story; a collapse means deeper arbitration.
 static I340_FEED_LATE: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// The I340 TX handoff (the echo's one-frame ring + buffer).
+static mut I340_TX: Option<(i340::Probe, i340::TxRing)> = None;
+/// The captured echo frame (the feed window's first frame, payload
+/// marked with DEADBEEF so the operator-side capture can pick it out
+/// of the sender's flood).
+static mut ECHO_FRAME: ([u8; 2048], usize) = ([0u8; 2048], 0);
+static ECHO_HAVE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// Task: read LBA 0 through the `BlockDevice` trait and verify the
 /// magic. Retires after 3 successful reads; a failure retires the
@@ -3261,6 +3269,43 @@ extern "C" fn kernel_main() -> ! {
                             (*core::ptr::addr_of_mut!(I340_RX)) =
                                 Some((*p, ring));
                         }
+                        // The TX echo's pages: the ring + the buffer.
+                        match (heap.alloc(), heap.alloc()) {
+                            (Ok(ra), Ok(rb))
+                                if ra % 4096 == 0 && rb % 4096 == 0 =>
+                            {
+                                for i in 0..4096 {
+                                    unsafe {
+                                        core::ptr::write_volatile(
+                                            (ra + i) as *mut u8,
+                                            0,
+                                        );
+                                    }
+                                }
+                                for i in 0..4096 {
+                                    unsafe {
+                                        core::ptr::write_volatile(
+                                            (rb + i) as *mut u8,
+                                            0,
+                                        );
+                                    }
+                                }
+                                unsafe {
+                                    (*core::ptr::addr_of_mut!(I340_TX)) =
+                                        Some((
+                                            *p,
+                                            i340::TxRing {
+                                                ring_phys: ra,
+                                                ring_ptr: ra as *mut
+                                                    omniosk::i340_desc::TxDescLegacy,
+                                                buf_phys: rb,
+                                                buf_ptr: rb as *mut u8,
+                                            },
+                                        ));
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -3291,6 +3336,24 @@ extern "C" fn kernel_main() -> ! {
                     (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
                 {
                     I340_FEED.fetch_add(1, Ordering::Relaxed);
+                    // Capture the first frame for the TX echo (the
+                    // payload's first 4 bytes get the DEADBEEF marker
+                    // so the operator-side capture can pick the echo
+                    // out of the sender's flood).
+                    if !ECHO_HAVE.load(Ordering::Relaxed) {
+                        // SAFETY: static mut, boot thread, sole writer.
+                        let ef: &mut ([u8; 2048], usize) = unsafe {
+                            &mut *core::ptr::addr_of_mut!(ECHO_FRAME)
+                        };
+                        ef.0[..n.min(2048)]
+                            .copy_from_slice(&buf[..n.min(2048)]);
+                        ef.0[42] = 0xEF;
+                        ef.0[43] = 0xBE;
+                        ef.0[44] = 0xAD;
+                        ef.0[45] = 0xDE;
+                        ef.1 = n;
+                        ECHO_HAVE.store(true, Ordering::Relaxed);
+                    }
                     feed_handle(&buf, n);
                 }
                 unsafe { i340::rx_kick(probe.bar0, ring) };
@@ -3309,6 +3372,62 @@ extern "C" fn kernel_main() -> ! {
             uart.write_str("\n");
         }
         uart.write_str("I340: feed window closed\n");
+    }
+
+    // ---- The TX echo + the SYSTIM smoke (the driver tranche's other
+    // half): re-transmit the captured frame with the DEADBEEF payload
+    // marker (the operator PC's capture picks it out of the sender's
+    // flood — the wire-level proof), and span 10 PIT ticks between two
+    // SYSTIM reads for the clock's drift-vs-TSC report.
+    {
+        use core::sync::atomic::Ordering;
+        if ECHO_HAVE.swap(false, Ordering::Relaxed) {
+            if let Some((probe, ring)) =
+                (unsafe { (*core::ptr::addr_of_mut!(I340_TX)).as_mut() })
+            {
+                unsafe { i340::tx_program(probe, ring) };
+                // SAFETY: static mut, boot thread, sole owner.
+                let (frame, len) =
+                    unsafe { (*core::ptr::addr_of_mut!(ECHO_FRAME)) };
+                uart.write_str("I340: tx echo len=");
+                crate::write_hex32(&mut uart, len as u32);
+                uart.write_str(" ");
+                // SAFETY: BAR0 identity-mapped; the ring is armed.
+                let ok = unsafe {
+                    i340::tx_send(probe, ring, &frame[..len.min(2048)])
+                };
+                uart.write_str(if ok { "DD PASS\n" } else { "TIMEOUT\n" });
+            }
+        }
+        if let Some((probe, _ring)) =
+            (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
+        {
+            i340::systim_arm(probe.bar0);
+            let s0 = i340::systim_read(probe.bar0);
+            let c0 = rdtsc();
+            let _ = kernel_sleep_ticks(&mut uart, 10);
+            let s1 = i340::systim_read(probe.bar0);
+            let c1 = rdtsc();
+            let d_sys = s1.saturating_sub(s0);
+            let cal = TSC_CAL.load(Ordering::Relaxed);
+            if cal > 0 {
+                let d_tsc_ns =
+                    (c1.saturating_sub(c0)).saturating_mul(50_000_000) / cal;
+                let diff = d_sys.abs_diff(d_tsc_ns);
+                let ppm = if d_tsc_ns > 0 {
+                    diff.saturating_mul(1_000_000) / d_tsc_ns
+                } else {
+                    0
+                };
+                uart.write_str("I340: systim=");
+                crate::write_hex32(&mut uart, d_sys as u32);
+                uart.write_str("ns tsc=");
+                crate::write_hex32(&mut uart, d_tsc_ns as u32);
+                uart.write_str("ns drift=");
+                crate::write_hex32(&mut uart, ppm as u32);
+                uart.write_str("ppm\n");
+            }
+        }
     }
 
     // The keystone moment: the Lean-proved descriptor ring, bare metal.
