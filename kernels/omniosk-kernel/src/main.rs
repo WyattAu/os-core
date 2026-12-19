@@ -2148,6 +2148,13 @@ static mut I340_RX: Option<(u32, i340::RxRing)> = None;
 /// Frames received through the I340's ring (the data-plane ingress).
 static I340_FEED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// Dispatch liveness for the poller (and how often the ring was
+/// drained): separates "the task never dispatched" from "the ring
+/// never yielded" in the verdict line.
+static I340_POLLS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+static I340_NONE: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 /// Task: poll the I340's RX ring (the data-plane NIC, tranche 3) —
 /// the same feed demux+decode body as task_rx, up to 16 frames per
@@ -2155,6 +2162,7 @@ static I340_FEED: core::sync::atomic::AtomicUsize =
 /// driver for, and the decode still runs across the APs.
 fn task_i340_rx(_ctx: &mut TaskCtx) -> TaskFlow {
     use core::sync::atomic::Ordering;
+    I340_POLLS.fetch_add(1, Ordering::Relaxed);
     // SAFETY: dispatch context (IF cleared, no reentrancy); the static
     // is the sole owner after the handoff (NIC_OPT pattern).
     let Some((bar0, ring)) = (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
@@ -2166,6 +2174,7 @@ fn task_i340_rx(_ctx: &mut TaskCtx) -> TaskFlow {
         // SAFETY: BAR0 identity-mapped (the probe + sweep proved it);
         // the ring is sole-owned by this task after the handoff.
         let Some(n) = (unsafe { i340::rx_recv(*bar0, ring, &mut buf) }) else {
+            I340_NONE.fetch_add(1, Ordering::Relaxed);
             break;
         };
         I340_FEED.fetch_add(1, Ordering::Relaxed);
@@ -4132,6 +4141,24 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], LAT_N.load(Ordering::Relaxed));
+        for c in b" polls=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], I340_POLLS.load(Ordering::Relaxed));
+        for c in b" none=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], I340_NONE.load(Ordering::Relaxed));
+        for c in b" blink=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(
+            &mut tag[i..],
+            TASK_RUNS.load(core::sync::atomic::Ordering::Relaxed),
+        );
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK I340INGRESS");
         if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
             let _ = beacon(nic, &mut uart, tag_str);
