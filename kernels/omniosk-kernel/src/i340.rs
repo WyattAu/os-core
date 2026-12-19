@@ -666,18 +666,18 @@ pub fn tdh_read(bar0: u32) -> u32 {
     csr32(bar0, REG_TDH)
 }
 
-/// Arms ALL-PACKET reception timestamps + the timestamp placement:
-/// TSYNCRXCTL.EN (bit 4) + Type = 100b (bits 3:1, all packets) + TS
-/// (bit 30 — place the 8-byte reception timestamp at the BEGINNING of
-/// each received frame's buffer, datasheet 7.17: "Timestamp is placed
-/// only in buffers of received packets that meet the criteria defined
-/// in the TSYNCRXCTL.Type field"). RXSTMPL/H then latch the most
-/// recent frame's stamp. ALSO clears TSAUXC bit 31: the SYSTIM clock
-/// is disabled at reset and the stamps count nothing without it (the
-/// first run's wirelat never printed — s_open == s_close == 0,
-/// measured).
+/// Arms ALL-PACKET reception timestamps: TSYNCRXCTL.EN (bit 4) +
+/// Type = 100b (bits 3:1 — time stamp all packets, datasheet 7.17.1).
+/// RXSTMPL/H then latch the most recent frame's stamp. ALSO clears
+/// TSAUXC bit 31 (the SYSTIM clock is disabled at reset — the stamps
+/// count nothing without it, measured). **DO NOT set TSYNCRXCTL bit
+/// 30 on this silicon**: the datasheet excerpt names it as the
+/// timestamp-placement bit, but writing it WEDGES THE ENTIRE RECEIVE
+/// ENGINE (rdh frozen at 0 across two runs while CachyOS's same chip
+/// received fine — measured 2026-12-20; the per-frame buffer stamps
+/// need the advanced-descriptor route instead).
 pub fn rxstamp_arm(bar0: u32) {
-    csr32_wr(bar0, REG_TSYNCRXCTL, 0x4000_0018);
+    csr32_wr(bar0, REG_TSYNCRXCTL, 0x0000_0018);
     csr32_wr(bar0, REG_TSAUXC, csr32(bar0, REG_TSAUXC) & !0x8000_0000);
     csr32_wr(bar0, REG_TIMINCA, 0);
 }

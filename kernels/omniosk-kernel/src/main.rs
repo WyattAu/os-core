@@ -2155,6 +2155,11 @@ static mut I340_RX: Option<(i340::Probe, i340::RxRing)> = None;
 /// Frames received through the I340's ring (the data-plane ingress).
 static I340_FEED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// The first frame's silicon reception stamp (the buffer-embedded
+/// value — the wstamp verdict field names whether the placement
+/// exists on this silicon).
+static FIRST_WSTAMP: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
 /// Frames in the LATE (post-NVMe) A/B window: the root-port
 /// starvation instrument — parity with I340_FEED means the DMA wake
 /// (ASPM) was the whole story; a collapse means deeper arbitration.
@@ -3386,6 +3391,7 @@ extern "C" fn kernel_main() -> ! {
                     // tranche 4 asked for.
                     if !got_first {
                         first_rxstamp = frame_stamp;
+                        FIRST_WSTAMP.store(frame_stamp, Ordering::Relaxed);
                         first_consume_cyc = rdtsc();
                         got_first = true;
                     }
@@ -4512,6 +4518,14 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], RTL_ECHO.load(Ordering::Relaxed));
+        for c in b" wstamp=0x" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_hex32(
+            &mut tag[i..],
+            (FIRST_WSTAMP.load(Ordering::Relaxed) & 0xFFFF_FFFF) as u32,
+        );
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK I340INGRESS");
         if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
             let _ = beacon(nic, &mut uart, tag_str);
