@@ -263,3 +263,164 @@ pub unsafe fn link_sweep(bar0s: &[u32]) -> [bool; 4] {
     crate::wdt_diag(&mut crate::CmosPorts, 0xD3);
     lus
 }
+
+// ---- The RX ring (the first-packet tranche) ----
+
+/// The receive ring shape: 8 legacy descriptors x 4 KiB buffers. The
+/// ring lives in one heap page (128-byte alignment is the datasheet
+/// minimum; the page alignment overshoots safely).
+pub const RX_DESCS: usize = 8;
+
+/// The 82580 receive register file (the 8257x family layout): RXCTL,
+/// RXDCTL, queue-0's RDBAL/RDBAH/RDLEN/RDH/RDT, and the packet-buffer
+/// size register (read-only evidence here — its field encoding varies
+/// across family members, so a wrong write could starve the buffer).
+const REG_RXCTL: u32 = 0x0100;
+const REG_RXDCTL: u32 = 0x0128;
+const REG_RDBAL: u32 = 0x1000;
+const REG_RDBAH: u32 = 0x1004;
+const REG_RDLEN: u32 = 0x1008;
+const REG_RDH: u32 = 0x1010;
+const REG_RDT: u32 = 0x1018;
+const REG_RXPBS: u32 = 0x3C00;
+
+// SAFETY: the caller's contract — BAR0 identity-mapped (the probe
+// proved reads; the link sweep proved writes land on this silicon).
+fn csr32(bar0: u32, off: u32) -> u32 {
+    unsafe {
+        core::ptr::read_volatile(
+            ((bar0 & 0xFFFF_FFF0) as usize + off as usize) as *const u32,
+        )
+    }
+}
+
+fn csr32_wr(bar0: u32, off: u32, v: u32) {
+    unsafe {
+        core::ptr::write_volatile(
+            ((bar0 & 0xFFFF_FFF0) as usize + off as usize) as *mut u32,
+            v,
+        )
+    }
+}
+
+/// The host-owned RX ring: the descriptor ring page, one 4 KiB DMA
+/// buffer per descriptor, and the consumer index. The kernel is
+/// identity-mapped, so the physical addresses dereference directly.
+pub struct RxRing {
+    pub ring_phys: usize,
+    pub ring_ptr: *mut omniosk::i340_desc::RxDescLegacy,
+    pub bufs_phys: [usize; RX_DESCS],
+    pub bufs_ptr: [*mut u8; RX_DESCS],
+    /// The next descriptor to consume.
+    pub tail: usize,
+}
+
+/// One RX poll pass: what the ring yielded and what the chip is doing.
+pub struct RxPoll {
+    /// Frames completed (DD set) and consumed this pass.
+    pub frames: usize,
+    /// The chip's head index at poll time (it moving proves DMA fetch).
+    pub rdh: u32,
+    /// The first frame's 16-byte header (the Ethernet header + a peek).
+    pub first_hdr: [u8; 16],
+    pub first_len: u16,
+    pub first_eop: bool,
+    pub first_err: u8,
+}
+
+/// Arms the RX path: descriptor addresses, RDBA/RDLEN, RXDCTL (GRAN +
+/// 1-descriptor thresholds — fetch immediately), RXCTL
+/// EN|SBP|UPE|MPE|BAM (accept everything — the first-packet gate),
+/// then RDT = all descriptors. Sets the PCI Bus Master bit first: DMA
+/// cannot land without it, and firmware left some functions with it
+/// clear.
+///
+/// # Safety
+/// BAR0 identity-mapped; the ring/buffers are heap pages below 4 GiB.
+pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
+    let cmd = crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, 0x04);
+    if cmd & 0x4 == 0 {
+        crate::nvme::cfg32_fn_wr(probe.bus, probe.dev, probe.fn_, 0x04, cmd | 0x4);
+    }
+    for i in 0..RX_DESCS {
+        core::ptr::write_volatile(
+            ring.ring_ptr.add(i),
+            omniosk::i340_desc::RxDescLegacy {
+                address: ring.bufs_phys[i] as u64,
+                length: 0,
+                checksum: 0,
+                status: 0,
+                errors: 0,
+                vlan_tag: 0,
+            },
+        );
+    }
+    // Program the ring while receive is disabled.
+    csr32_wr(probe.bar0, REG_RXCTL, csr32(probe.bar0, REG_RXCTL) & !0x1);
+    csr32_wr(probe.bar0, REG_RDBAL, ring.ring_phys as u32);
+    csr32_wr(probe.bar0, REG_RDBAH, 0);
+    csr32_wr(probe.bar0, REG_RDLEN, (RX_DESCS * 16) as u32);
+    csr32_wr(probe.bar0, REG_RXDCTL, 0x0101_0101);
+    csr32_wr(probe.bar0, REG_RXCTL, 0x0000_801B);
+    // RDT = "beyond the last armed": all RX_DESCS descriptors are armed.
+    csr32_wr(probe.bar0, REG_RDT, RX_DESCS as u32);
+}
+
+/// Consumes every DD descriptor from `ring.tail` up to RDH, captures
+/// the first frame's header, re-arms each consumed descriptor (same
+/// buffer), and bumps RDT. Called in a bounded loop by the run.
+///
+/// # Safety
+/// BAR0 identity-mapped; the ring was armed by `rx_program`.
+pub unsafe fn rx_poll(probe: &Probe, ring: &mut RxRing) -> RxPoll {
+    let rdh = csr32(probe.bar0, REG_RDH);
+    let mut out = RxPoll {
+        frames: 0,
+        rdh,
+        first_hdr: [0; 16],
+        first_len: 0,
+        first_eop: false,
+        first_err: 0,
+    };
+    while ring.tail != (rdh as usize) % RX_DESCS {
+        let d = core::ptr::read_volatile(ring.ring_ptr.add(ring.tail));
+        if d.status & omniosk::i340_desc::rx_status::DD == 0 {
+            break; // the head passed but this slot is not written yet
+        }
+        out.frames += 1;
+        if out.frames == 1 {
+            out.first_len = d.length;
+            out.first_eop = d.status & omniosk::i340_desc::rx_status::EOP != 0;
+            out.first_err = d.errors;
+            let bp = ring.bufs_ptr[ring.tail];
+            for (k, b) in out.first_hdr.iter_mut().enumerate() {
+                // SAFETY: the buffer page is ours; DD is read first.
+                *b = core::ptr::read_volatile(bp.add(k));
+            }
+        }
+        // Re-arm: same buffer, status cleared, handed back via RDT.
+        core::ptr::write_volatile(
+            ring.ring_ptr.add(ring.tail),
+            omniosk::i340_desc::RxDescLegacy {
+                address: ring.bufs_phys[ring.tail] as u64,
+                length: 0,
+                checksum: 0,
+                status: 0,
+                errors: 0,
+                vlan_tag: 0,
+            },
+        );
+        ring.tail = (ring.tail + 1) % RX_DESCS;
+    }
+    // RDT = beyond the last re-armed descriptor.
+    csr32_wr(probe.bar0, REG_RDT, ring.tail as u32);
+    out
+}
+
+/// The packet-buffer size register, for the run's evidence line: if
+/// RDH never moves, this is the first suspect (a zero buffer starves
+/// DMA regardless of everything else).
+#[must_use]
+pub fn rxpbs_read(bar0: u32) -> u32 {
+    csr32(bar0, REG_RXPBS)
+}

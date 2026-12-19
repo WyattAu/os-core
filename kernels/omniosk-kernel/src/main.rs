@@ -3121,6 +3121,109 @@ extern "C" fn kernel_main() -> ! {
                 uart.write_str(if *lu { "1 LINK UP" } else { "0" });
                 uart.write_str("\n");
             }
+            // The RX bring-up on the LU port: arm the legacy RX ring,
+            // then a bounded 4-second window polling for the first
+            // packet (LAN broadcast/multicast floods every switch
+            // port — no sender needed for this gate).
+            let lu_idx = lus.iter().position(|&l| l);
+            if let Some(idx) = lu_idx {
+                if let Some(p) = probes.get(idx).and_then(|s| s.as_ref()) {
+                    uart.write_str("I340: rx bring-up on the LU port\n");
+                    uart.write_str("I340: rxpbs=0x");
+                    crate::write_hex32(&mut uart, i340::rxpbs_read(p.bar0));
+                    uart.write_str("\n");
+                    // Ring page + one buffer page per descriptor,
+                    // zeroed: the chip reads the DD bits from these
+                    // bytes, and virgin heap RAM is not clean.
+                    let mut ring_ptr: *mut omniosk::i340_desc::RxDescLegacy =
+                        core::ptr::null_mut();
+                    let mut ring_phys = 0usize;
+                    let mut bufs_phys = [0usize; i340::RX_DESCS];
+                    let mut bufs_ptr = [core::ptr::null_mut::<u8>(); i340::RX_DESCS];
+                    let mut ok = true;
+                    for r in 0..(1 + i340::RX_DESCS) {
+                        match heap.alloc() {
+                            Ok(a) if a % 4096 == 0 => {
+                                for i in 0..4096 {
+                                    unsafe {
+                                        core::ptr::write_volatile((a + i) as *mut u8, 0);
+                                    }
+                                }
+                                if r == 0 {
+                                    ring_phys = a;
+                                    ring_ptr = a as *mut omniosk::i340_desc::RxDescLegacy;
+                                } else {
+                                    let bi = r - 1;
+                                    bufs_phys[bi] = a;
+                                    bufs_ptr[bi] = a as *mut u8;
+                                }
+                            }
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !ok {
+                        uart.write_str("I340: rx FAIL (heap)\n");
+                    } else {
+                        let mut ring = i340::RxRing {
+                            ring_phys,
+                            ring_ptr,
+                            bufs_phys,
+                            bufs_ptr,
+                            tail: 0,
+                        };
+                        // SAFETY: BAR0 identity-mapped (the probe +
+                        // sweep proved reads and writes); the ring and
+                        // buffers are heap pages below 4 GiB.
+                        unsafe { i340::rx_program(p, &mut ring) };
+                        // The bounded poll window: 4000 ticks = 4 s at
+                        // the 1 kHz tick; the 600 s stall watchdog is
+                        // far above, so the run cannot trip it here.
+                        use core::sync::atomic::Ordering;
+                        let start_tick = TIMER_TICKS.load(Ordering::Relaxed);
+                        let mut total = 0usize;
+                        let mut printed = false;
+                        let mut last_rdh = 0u32;
+                        loop {
+                            // SAFETY: as above (armed ring, BAR0).
+                            let pr = unsafe { i340::rx_poll(p, &mut ring) };
+                            last_rdh = pr.rdh;
+                            if pr.frames > 0 {
+                                total += pr.frames;
+                                if !printed && pr.first_len > 0 {
+                                    printed = true;
+                                    uart.write_str("I340: first frame len=");
+                                    crate::write_hex32(&mut uart, u32::from(pr.first_len));
+                                    uart.write_str(" eop=");
+                                    uart.write_str(if pr.first_eop { "1" } else { "0" });
+                                    uart.write_str(" err=0x");
+                                    crate::write_hex32(&mut uart, u32::from(pr.first_err));
+                                    uart.write_str("\nI340: first hdr=");
+                                    for chunk in pr.first_hdr.chunks(4) {
+                                        let mut v = 0u32;
+                                        for (k, b) in chunk.iter().enumerate() {
+                                            v |= u32::from(*b) << (k * 8);
+                                        }
+                                        crate::write_hex32(&mut uart, v);
+                                    }
+                                    uart.write_str("\n");
+                                }
+                            }
+                            let now = TIMER_TICKS.load(Ordering::Relaxed);
+                            if now.saturating_sub(start_tick) >= 4000 {
+                                uart.write_str("I340: rx total=");
+                                crate::write_hex32(&mut uart, total as u32);
+                                uart.write_str(" rdh=");
+                                crate::write_hex32(&mut uart, last_rdh);
+                                uart.write_str("\n");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
         None => {
             uart.write_str("I340: probe found nothing\n");

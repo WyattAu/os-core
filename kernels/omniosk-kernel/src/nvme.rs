@@ -82,6 +82,14 @@ pub(crate) fn cfg32(bus: u32, dev: u32, off: u32) -> u32 {
     cfg32_fn(bus, dev, 0, off)
 }
 
+/// The fn-aware config-space WRITE (same CF8/CFC window as `cfg32_fn`).
+pub(crate) fn cfg32_fn_wr(bus: u32, dev: u32, f: u32, off: u32, v: u32) {
+    let addr = 0x8000_0000 | (bus << 16) | (dev << 11) | (f << 8) | (off & 0xFC);
+    let mut ports = RawPorts;
+    ports.out32(0xCF8, addr);
+    ports.out32(0xCFC, v);
+}
+
 /// Writes a 64-byte NVMe command entry at SQ `tail`, then rings the SQ
 /// tail doorbell with the NEW tail pointer (entry count after submission).
 fn submit(
