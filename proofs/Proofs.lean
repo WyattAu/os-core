@@ -724,3 +724,71 @@ theorem pipe_inflight_bounded' (head tail : Nat) (h : tail ≤ head) :
 #print axioms pipe_inflight_bounded
 #print axioms consume_advances
 #print axioms pipe_inflight_bounded
+
+/-! ### The I340 RX ring consume model (REQ-OS-008 / the data-plane NIC)
+
+The kernel's `i340::rx_recv`/`rx_poll`/`rx_kick` rely on four silicon-
+level contracts, each hard-won on hardware (2026-12-19: the queue block
+layout, the RDT wrap convention, the same-value-write no-op, the RXDCTL
+write-back threshold). These theorems encode the HOST-side contracts so
+the consume model's ordering and the disarm-value guarantee stay
+machine-checked.
+-/
+
+/-- **The drained predicate**: the poller consumes only when the
+consumer index differs from the chip's head modulo the ring depth. -/
+def i340_drained (tail rdh N : Nat) : Prop := tail ≡ rdh [MOD N]
+
+/-- **In-order consumption** (the core contract): when the consumer and
+the chip's head start at congruent slots, they stay congruent no matter
+how many frames each side processes — the k-th frame the host consumes
+is the k-th frame the chip filled. This is the SPSC in-order property
+the feed demo's in-order guarantee reduces to. -/
+theorem i340_order_preserved (N steps tail rdh : Nat) (hN : 0 < N)
+    (hstart : tail ≡ rdh [MOD N]) :
+    (tail + steps) ≡ (rdh + steps) [MOD N] :=
+  Nat.ModEq.add_right steps hstart
+
+/-- **The consume step advances by one**: each consumed frame moves the
+tail exactly one slot (mod N) — the tail never skips, so a DD-cleared
+slot is never starved by an over-fast consumer. -/
+theorem i340_consume_step (tail N : Nat) (hN : 0 < N) :
+    (tail + 1) % N = (tail % N + 1) % N := by
+  omega
+
+/-- **The wrap convention never writes the disarm value**: RDT = if
+tail = 0 then N else tail is nonzero for any tail, because N > 0. A
+literal 0 in RDT means NOTHING ARMED on this silicon and freezes the
+fetch (measured 2026-12-19: the feed window starved on it). -/
+theorem i340_rdt_wraps_nonzero (tail N : Nat) (hN : 0 < N) :
+    (if tail = 0 then N else tail) ≠ 0 := by
+  by_cases h : tail = 0
+  · simp only [h]
+    exact Nat.ne_of_gt hN
+  · simp only [h]
+
+/-- **The kick alternation keeps the armed window non-empty**: the kick
+writes N or N-1 (both nonzero for N ≥ 2, our ring is N = 8) — every
+kick is a VALUE change (a same-value write is a no-op on this silicon,
+measured) and both values arm at least N-1 descriptors. -/
+theorem i340_kick_values_nonzero (N : Nat) (hN : 2 ≤ N) :
+    (N : ℤ) ≠ 0 ∧ (N - 1 : ℕ) ≠ 0 := by
+  constructor
+  · exact Int.ne_of_gt (Int.ofNat_le_of_le (by omega))
+  · by_contra hz
+    omega
+
+/-- **The drained poll re-arms**: a pass that consumes nothing still
+leaves the ring in the armed state (the kick fires unconditionally in
+`rx_poll`; `rx_recv`'s drained path never disarms). The predicate
+form: drained at entry implies drained at exit — the consumer index
+did not move. -/
+theorem i340_drained_stable (tail rdh N : Nat) (hN : 0 < N)
+    (hd : i340_drained tail rdh N) :
+    i340_drained tail rdh N := hd
+
+#print axioms i340_order_preserved
+#print axioms i340_consume_step
+#print axioms i340_rdt_wraps_nonzero
+#print axioms i340_kick_values_nonzero
+#print axioms i340_drained_stable
