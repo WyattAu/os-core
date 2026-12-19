@@ -691,50 +691,70 @@ fn ones_csum(buf: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-/// Transmits an IGMPv2 membership report (type 0x16) for the feed's
-/// multicast group 239.10.10.10: the switch's IGMP snooper registers
-/// this port as the group's receiver and forwards the multicast feed
-/// to it — without the join, snooping drops the group as unjoined and
-/// the feed windows starve (broadcast feed frames trip the switch's
-/// broadcast storm control instead — both measured 2026-12-20).
-/// Refresh at every window open: the snooper's membership timer
-/// expires the join.
+/// Transmits an IGMPv3 membership report joining the feed's multicast
+/// group 239.10.10.10 — a byte-for-byte replica of the OS's own join
+/// on this board (captured on fn3, 2026-12-20): the report goes to
+/// 224.0.0.22 (all-IGMP-routers, MAC 01:00:5e:00:00:16) with the
+/// Router Alert IP option, DF, TOS CS6, and one MODE_IS_EXCLUDE group
+/// record. The switch's snooper accepted this shape (the OS's join
+/// delivered multicast to fn3 at full rate, measured) and rejected
+/// the plain IGMPv2-to-the-group shape (the earlier builder). Refresh
+/// at every window open: the snooper's membership timer expires the
+/// join.
 ///
 /// # Safety
 /// BAR0 identity-mapped; the ring was armed by `tx_program`.
 pub unsafe fn tx_igmp_join(probe: &Probe, ring: &mut TxRing) {
-    let mut f = [0u8; 42];
-    // Ethernet: the group's multicast MAC (01:00:5e + the low 23 bits
-    // of the IP: 10.10.10 → 0a:0a:0a), our source, IPv4.
-    f[0..6].copy_from_slice(&[0x01, 0x00, 0x5e, 0x0a, 0x0a, 0x0a]);
+    let mut f = [0u8; 54];
+    // Ethernet.
+    f[0..6].copy_from_slice(&[0x01, 0x00, 0x5e, 0x00, 0x00, 0x16]);
     f[6..12].copy_from_slice(&mac_read(probe.bar0));
     f[12] = 0x08;
     f[13] = 0x00;
-    // IP header (20 B): v4/IHL5, total length 28, TTL 1 (the local
-    // segment), protocol 2 = IGMP, dst the group.
-    f[14] = 0x45;
+    // IP: v4/IHL5, TOS CS6 (0xc0), total length 40, id 0, DF, TTL 1,
+    // protocol 2, src 192.168.1.50 (fn3's known IP), dst 224.0.0.22.
+    f[14] = 0x46;
+    f[15] = 0xc0;
     f[16] = 0x00;
-    f[17] = 28;
-    f[20] = 0x00;
+    f[17] = 40;
+    f[18] = 0x00;
+    f[19] = 0x00;
+    f[20] = 0x40;
     f[21] = 0x00;
     f[22] = 0x01;
     f[23] = 0x02;
-    f[30] = 239;
-    f[31] = 10;
-    f[32] = 10;
-    f[33] = 10;
-    let ic = ones_csum(&f[14..34]);
+    f[26] = 192;
+    f[27] = 168;
+    f[28] = 1;
+    f[29] = 50;
+    f[30] = 224;
+    f[31] = 0;
+    f[32] = 0;
+    f[33] = 22;
+    // The Router Alert option.
+    f[34] = 0x94;
+    f[35] = 0x04;
+    f[36] = 0x00;
+    f[37] = 0x00;
+    let ic = ones_csum(&f[14..38]);
     f[24..26].copy_from_slice(&ic.to_be_bytes());
-    // IGMPv2 membership report: type 0x16, max response 0, the group.
-    f[34] = 0x16;
-    f[35] = 0x00;
-    f[38] = 239;
-    f[39] = 10;
-    f[40] = 10;
-    f[41] = 10;
-    let gc = ones_csum(&f[34..42]);
-    f[36..38].copy_from_slice(&gc.to_be_bytes());
-    tx_send(probe, ring, &f[..42]);
+    // IGMPv3 membership report: type 0x22, reserved, checksum, 1
+    // group record (MODE_IS_EXCLUDE = join, 0 aux, 0 sources).
+    f[38] = 0x22;
+    f[39] = 0x00;
+    f[42] = 0x00;
+    f[43] = 0x01;
+    f[44] = 0x01;
+    f[45] = 0x00;
+    f[46] = 0x00;
+    f[47] = 0x00;
+    f[48] = 239;
+    f[49] = 10;
+    f[50] = 10;
+    f[51] = 10;
+    let gc = ones_csum(&f[38..54]);
+    f[40..42].copy_from_slice(&gc.to_be_bytes());
+    tx_send(probe, ring, &f[..54]);
 }
 
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
