@@ -56,6 +56,24 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-19 (night II) — the wire-true stamp in the measurement
+  path (tranche 4's core gate) + the TX MAC-level gate closed**: the
+  first frame's wirelat reads 4,200 ns — the chip's OWN reception
+  timestamp (RXSTMP via TSYNCRXCTL all-packet mode, SYSTIM domain)
+  mapped onto the TSC through the window's drift-corrected linear
+  pair. The latency story is now three measured tiers: wire→consumed
+  ~4.2 µs (hardware-stamped), consumed→traded ~37 µs (the AP-dispatch
+  decode) or 1.6 µs (inline). The TX MAC-level gate closed: TDH
+  advances and the descriptor status carries NO error bits
+  (`tdh=1 st=1`) — the chip fetched and transmitted. The wire-DELIVERY
+  proof stays open with the hairpin discovery: the switch never
+  returns a frame to its originating port (the self-loopback
+  instrument is structurally impossible — the echo's vantage must be a
+  peer: the RTL8168's ring fills pre-witness and the AP path drops
+  unlearned sources; the remaining instruments are a peer-side sniffer
+  or the RTL ring drained early). The clock enable moved into
+  `rxstamp_arm` (the stamps counted nothing while SYSTIM was frozen —
+  s_open == s_close == 0, measured).
 - **2026-12-19 (night) — tranche 3's driver gate + tranche 4's first
   gate + the first proof slice**: the TX path transmits (`DD PASS`
   across three runs — the chip processes the descriptor; the wire-level
