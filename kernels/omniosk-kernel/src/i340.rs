@@ -343,32 +343,56 @@ pub struct RxPoll {
 /// driver carries the same workaround for ITS port). The endpoint's
 /// own enable bit is sufficient: ASPM needs both ends set.
 fn aspm_off(probe: &Probe) {
-    // Walk the capability list: cap pointer at 0x34, byte 0 = id,
-    // byte 1 = next; the PCIe capability is id 0x10.
-    let mut ptr = crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, 0x34)
-        & 0xFF;
+    aspm_off_fn(probe.bus, probe.dev, probe.fn_);
+}
+
+/// The fn-atomic ASPM clear (walks the capability list: cap pointer
+/// at 0x34, byte 0 = id, byte 1 = next; the PCIe capability is 0x10,
+/// LNKCTL at +0x10). Called for the endpoint AND its root port — the
+/// RTL8168's driver clears both ends, and the root port's own enable
+/// can still request L1 entry after a one-sided clear.
+fn aspm_off_fn(bus: u32, dev: u32, f: u32) {
+    let mut ptr = crate::nvme::cfg32_fn(bus, dev, f, 0x34) & 0xFF;
     for _ in 0..16 {
         if ptr == 0 {
             return;
         }
-        let cap = crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, ptr);
+        let cap = crate::nvme::cfg32_fn(bus, dev, f, ptr);
         if cap & 0xFF == 0x10 {
             let lnkctl = ptr + 0x10;
-            let raw =
-                crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, lnkctl);
+            let raw = crate::nvme::cfg32_fn(bus, dev, f, lnkctl);
             if raw & 0x3 != 0 {
-                crate::nvme::cfg32_fn_wr(
-                    probe.bus,
-                    probe.dev,
-                    probe.fn_,
-                    lnkctl,
-                    raw & 0xFFFF_FFFC,
-                );
+                crate::nvme::cfg32_fn_wr(bus, dev, f, lnkctl, raw & 0xFFFF_FFFC);
             }
             return;
         }
         ptr = (cap >> 8) & 0xFF;
     }
+}
+
+/// The upstream PCI-to-PCI bridge serving `bus`: a header-type-1
+/// function whose secondary bus number register matches. The root
+/// port for the quad is the only bridge to bus 1 on this board.
+#[must_use]
+pub fn parent_bridge(bus: u32) -> Option<(u32, u32, u32)> {
+    if bus == 0 {
+        return None;
+    }
+    let up = bus - 1;
+    for dev in 0u32..32 {
+        if crate::nvme::cfg32_fn(up, dev, 0, 0x00) == 0xFFFF_FFFF {
+            continue;
+        }
+        let hdr = (crate::nvme::cfg32_fn(up, dev, 0, 0x0C) >> 16) & 0x7F;
+        if hdr != 1 {
+            continue;
+        }
+        let sec = (crate::nvme::cfg32_fn(up, dev, 0, 0x18) >> 8) & 0xFF;
+        if sec == bus {
+            return Some((up, dev, 0));
+        }
+    }
+    None
 }
 
 /// Arms the RX path: descriptor addresses, RDBA/RDLEN, RXDCTL (GRAN +
@@ -390,6 +414,12 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
         crate::nvme::cfg32_fn_wr(probe.bus, probe.dev, probe.fn_, 0x04, cmd | 0x4);
     }
     aspm_off(probe);
+    // The upstream end too: the root port's own ASPM enable can still
+    // request L1 entry after a one-sided endpoint clear (the RTL8168
+    // clears both ends on its port).
+    if let Some((b, d, f)) = parent_bridge(probe.bus) {
+        aspm_off_fn(b, d, f);
+    }
     for i in 0..RX_DESCS {
         core::ptr::write_volatile(
             ring.ring_ptr.add(i),

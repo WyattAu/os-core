@@ -2148,6 +2148,11 @@ static mut I340_RX: Option<(i340::Probe, i340::RxRing)> = None;
 /// Frames received through the I340's ring (the data-plane ingress).
 static I340_FEED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// Frames in the LATE (post-NVMe) A/B window: the root-port
+/// starvation instrument — parity with I340_FEED means the DMA wake
+/// (ASPM) was the whole story; a collapse means deeper arbitration.
+static I340_FEED_LATE: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 /// Task: read LBA 0 through the `BlockDevice` trait and verify the
 /// magic. Retires after 3 successful reads; a failure retires the
@@ -3094,6 +3099,10 @@ extern "C" fn kernel_main() -> ! {
     // experiment (device MMIO below 4 GiB: mapped or faulted -- the
     // memory-only fault gates catch a fault and the CMOS needle
     // carries it).
+    // The TSC must be calibrated BEFORE the feed window: the window's
+    // frames only get LAT stamps when TSC_CAL is nonzero (measured:
+    // n=8 of 509 with the late calibration). 50 ms of PIT ticks.
+    calibrate_tsc(&mut uart);
     // Pre-probe needle: the MMIO probe reads follow; if a CSR read
     // wedges the bus, the needle stays 0xD5 (vs 0xD1 = the sleep
     // entry, 0xD2 = inside the LU poll).
@@ -3766,9 +3775,13 @@ extern "C" fn kernel_main() -> ! {
 
     // TSC calibration + CPU topology: the wire-to-trade latency
     // conversion needs cycles-per-50ms BEFORE the rxcheck window
-    // runs, and the exit beacon carries the MADT CPU count. ACPI
-    // tables are identity-mapped (both walks are read-only). RSDP
-    // hint: the mb2 ACPI tag (UEFI-robust); the scan is the fallback.
+    // runs — and BEFORE the I340 feed window (moved up: the first
+    // feed window ran pre-calibration and every data-plane frame
+    // skipped the LAT stamps, measured n=8 of 509). ACPI tables are
+    // identity-mapped (both walks are read-only). RSDP hint: the mb2
+    // ACPI tag (UEFI-robust); the scan is the fallback. The ORIGINAL
+    // call site (pre-rxcheck) re-calibrates: 50 ms of PIT ticks is
+    // cheap and the re-run catches drift across the boot phases.
     calibrate_tsc(&mut uart);
     let rsdp_hint = if boot_protocol() == 4 {
         limine::rsdp() as usize
@@ -3982,6 +3995,46 @@ extern "C" fn kernel_main() -> ! {
     );
     uart.write_str("\n");
 
+    // ---- The A/B feed window (tranche 2 instrument): the SAME 5 s
+    // inline poll, run LATE (post-NVMe smoke, post-AP bring-up). The
+    // early window is the control (501 frames measured); this window
+    // measures the root-port starvation with BOTH-ENDS ASPM disabled.
+    // frames(EARLY) >> frames(LATE) = the starvation survives the
+    // ASPM clear (deeper arbitration work); parity = the DMA wake was
+    // the whole story.
+    {
+        use core::sync::atomic::Ordering;
+        uart.write_str("I340: A/B window open (5s, post-NVMe)\n");
+        let start = TIMER_TICKS.load(Ordering::Relaxed);
+        let mut buf = [0u8; 2048];
+        // Fresh arm: the ring may have quiesced since the early window.
+        unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX))
+                .as_mut()
+                .map(|(p, r)| i340::rx_program(p, r));
+        }
+        loop {
+            // SAFETY: BAR0 identity-mapped; the ring is armed and
+            // boot-thread-owned.
+            if let Some((probe, ring)) =
+                (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
+            {
+                while let Some(n) =
+                    (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
+                {
+                    I340_FEED_LATE.fetch_add(1, Ordering::Relaxed);
+                    feed_handle(&buf, n);
+                }
+                unsafe { i340::rx_kick(probe.bar0, ring) };
+            }
+            let now = TIMER_TICKS.load(Ordering::Relaxed);
+            if now.saturating_sub(start) >= 5000 {
+                break;
+            }
+        }
+        uart.write_str("I340: A/B window closed\n");
+    }
+
     uart.write_str("HALT (idle, 1 kHz tick)\n");
     // ---- receive summary: the last beacon reports what the ring saw
     // over the whole run (the rxcheck task has been polling since the
@@ -4148,6 +4201,11 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], LAT_N.load(Ordering::Relaxed));
+        for c in b" late=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], I340_FEED_LATE.load(Ordering::Relaxed));
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK I340INGRESS");
         if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
             let _ = beacon(nic, &mut uart, tag_str);
