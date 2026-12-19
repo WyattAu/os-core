@@ -360,7 +360,7 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
         );
     }
     // Program the ring while receive is disabled.
-    csr32_wr(probe.bar0, REG_RXCTL, csr32(probe.bar0, REG_RXCTL) & !0x1);
+    csr32_wr(probe.bar0, REG_RXCTL, csr32(probe.bar0, REG_RXCTL) & !0x2);
     // SRRCTL.BSIZEPACKET is bits [6:0] in 1 KB units (82580 datasheet
     // 7.10.2; igb's live 0x42000402 on this board decodes BSIZEPACKET=2
     // for its 2048-byte buffers). 4 KB here matches the DMA buffer
@@ -373,8 +373,11 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
     // igb's proven value on this silicon: QUEUE_ENABLE, P=8, H=8, W=4
     // (64-byte cache-line granularity, GRAN=0).
     csr32_wr(probe.bar0, REG_RXDCTL, 0x0204_0808);
-    // Accept everything: EN|SBP(bit2)|UPE|MPE|BAM.
-    csr32_wr(probe.bar0, REG_RXCTL, 0x0000_801D);
+    // Accept everything, RX ENABLED. RCTL.EN is bit 1 on this family
+    // (Linux E1000_RCTL_EN=0x2; igb's live RCTL on this board has it
+    // set) — cycles 3-5 wrote bit 0 instead and RXEN stayed 0, which
+    // is why RDH never moved: EN|SBP|UPE|MPE|BAM = 0x801E.
+    csr32_wr(probe.bar0, REG_RXCTL, 0x0000_801E);
     // RDT = "beyond the last armed": all RX_DESCS descriptors are armed.
     csr32_wr(probe.bar0, REG_RDT, RX_DESCS as u32);
 }
