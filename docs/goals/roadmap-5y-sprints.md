@@ -56,6 +56,33 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-19 (late) — the feed demo on real ingress (tranche 3, gate
+  closed)**: 501 frames captured through the I340's own RX ring in a
+  5-second window (the sender's full 100 fps — zero drops), decoded as
+  valid SBE ticks ACROSS THE APs (`apdec=508,490,509`), 508 strategy
+  trades fired, ticks persisted to the scratch partition. The demux+
+  decode body is shared between both pollers (`feed_handle`); the
+  window polls inline on the boot thread. Six instrument rounds, each
+  named by evidence: (1) the BSP task table was `Scheduler<5>` with six
+  tasks — the swallowed spawn Err left the poller dark; (2) the PIT
+  dispatch is confined to the witness window (`blink=609` proved it) —
+  the run is CLI'd after the AP bring-up, so the ISR-context poller
+  never drained; (3) an RDT write storm from ISR context wedged the
+  82580's CSR space once (the PIT froze mid-run) — the poller runs
+  inline now; (4) `RDT=0` means NOTHING ARMED in raw-register terms —
+  tail 0 writes as `RX_DESCS`, and the kick ALTERNATES `RX_DESCS`/
+  `RX_DESCS-1` because same-value writes are no-ops (one descriptor
+  per window, measured); (5) RXDCTL in cache-line units is
+  unsatisfiable at a 128-byte ring and WTHRESH=4 held the descriptor
+  write-backs hostage (3 of 7 frames had DD) — GRAN=1, P=1/H=1/W=0;
+  (6) the I340's DMA starves after the NVMe smoke hammers the shared
+  root port — the feed window runs right after the gate window,
+  before the NVMe (the root-port arbitration investigation is the
+  follow-up). Follow-ups: the TSC calibration must run before the
+  window for I340-path latency numbers (the 1647 ns avg / 1934 ns max
+  samples recorded are the witness-path frames); the hardware-stamp
+  column (the 82580's SYSTIM) replaces the poll-relative stamps in
+  the latency tranche.
 - **2026-12-19 — first packets received on the data-plane NIC (NIC
   tranche, gate 2 closed)**: the unikernel's own RX ring on the I340
   delivered 37 frames in a 4-second window on the M710q (`rx total=25h,
