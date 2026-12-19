@@ -26,6 +26,38 @@ sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 period = 1.0 / RATE
 sent = 0
+# The multicast mode (2026-12-20): hours of continuous broadcast
+# tripped the switch's broadcast storm control - broadcasts stopped
+# reaching the board entirely (fn3 sniffer: 0 frames of any kind).
+# Admin-scoped multicast (239.x) floods as unknown-multicast and is
+# not subject to broadcast suppression; the kernel's demux matches
+# the UDP dst port regardless of the dst IP.
+# Usage: feed_send.py mcast <seconds> <rate-hz>
+if len(sys.argv) > 1 and sys.argv[1] == "mcast":
+    MCS = float(sys.argv[2]) if len(sys.argv) > 2 else 60.0
+    MCR = float(sys.argv[3]) if len(sys.argv) > 3 else 100.0
+    sock.setsockopt(socket.SOL_IP, socket.IP_MULTICAST_TTL, 2)
+    t_end = time.monotonic() + MCS
+    t0 = time.monotonic()
+    sent = 0
+    while time.monotonic() < t_end:
+        n = int((time.monotonic() - t0) * MCR)
+        body = struct.pack(
+            "<HHHHIIQQQ",
+            32, 1, 1, 0,
+            n & 0xFFFFFFFF, 1,
+            4295032500 + n, 4295033000 + n,
+            int(time.time_ns()),
+        )
+        sock.sendto(body, ("239.10.10.10", PORT))
+        sent += 1
+        nxt = t0 + (n + 1) * MCR and time.monotonic()
+        nxt = t0 + (sent + 1) / MCR
+        if nxt > time.monotonic():
+            time.sleep(nxt - time.monotonic())
+    print(f"mcast sent {sent} frames over {MCS}s")
+    sys.exit(0)
+
 t_end = time.monotonic() + SECONDS
 t0 = time.monotonic()
 
@@ -50,3 +82,4 @@ while time.monotonic() < t_end:
         time.sleep(nxt - time.monotonic())
 
 print(f"sent {sent} frames over {SECONDS}s")
+
