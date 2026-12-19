@@ -444,16 +444,10 @@ pub unsafe fn rx_poll(probe: &Probe, ring: &mut RxRing) -> RxPoll {
 pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<usize> {
     let rdh = csr32(bar0, REG_RDH);
     if ring.tail == (rdh as usize) % RX_DESCS {
-        // Re-bump RDT even when drained: the chip refreshes its
-        // descriptor-fetch window ON THE WRITE — without this, the
-        // first None stops every future fetch (measured: the poller
-        // went silent for the rest of the run).
-        csr32_wr(bar0, REG_RDT, ring.tail as u32);
         return None;
     }
     let d = core::ptr::read_volatile(ring.ring_ptr.add(ring.tail));
     if d.status & omniosk::i340_desc::rx_status::DD == 0 {
-        csr32_wr(bar0, REG_RDT, ring.tail as u32);
         return None;
     }
     let len = d.length as usize;
@@ -478,6 +472,18 @@ pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<us
     ring.tail = (ring.tail + 1) % RX_DESCS;
     csr32_wr(bar0, REG_RDT, ring.tail as u32);
     Some(len)
+}
+
+/// Re-bumps the fetch window (RDT = tail) without consuming: the chip
+/// refreshes its descriptor fetch ON THE WRITE, so a quiesced ring
+/// needs one kick per poll pass to keep filling. The inline feed
+/// window calls this once per pass — never from ISR context (an RDT
+/// write storm from the dispatch wedged the CSR space once, measured).
+///
+/// # Safety
+/// BAR0 identity-mapped; the ring was armed by `rx_program`.
+pub unsafe fn rx_kick(bar0: u32, ring: &mut RxRing) {
+    csr32_wr(bar0, REG_RDT, ring.tail as u32);
 }
 
 /// The internal receive packet buffer size register, for the run's

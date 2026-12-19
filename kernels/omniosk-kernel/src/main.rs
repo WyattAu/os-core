@@ -2141,47 +2141,13 @@ fn feed_handle(buf: &[u8; 2048], n: usize) {
     PREV_VALID.store(true, Ordering::Relaxed);
 }
 
-/// The I340 RX handoff (the data-plane NIC): armed in the probe phase
-/// after the ring's inline gate, polled by task_i340_rx from the task
-/// window on (the NIC_OPT pattern).
+/// The I340 RX handoff (the data-plane NIC): armed in the probe phase,
+/// consumed by the INLINE feed window (the ISR-context poller task was
+/// retired — see the feed window's comment).
 static mut I340_RX: Option<(u32, i340::RxRing)> = None;
 /// Frames received through the I340's ring (the data-plane ingress).
 static I340_FEED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
-/// Dispatch liveness for the poller (and how often the ring was
-/// drained): separates "the task never dispatched" from "the ring
-/// never yielded" in the verdict line.
-static I340_POLLS: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
-static I340_NONE: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
-
-/// Task: poll the I340's RX ring (the data-plane NIC, tranche 3) —
-/// the same feed demux+decode body as task_rx, up to 16 frames per
-/// tick. The feed now arrives on the port the project wrote the
-/// driver for, and the decode still runs across the APs.
-fn task_i340_rx(_ctx: &mut TaskCtx) -> TaskFlow {
-    use core::sync::atomic::Ordering;
-    I340_POLLS.fetch_add(1, Ordering::Relaxed);
-    // SAFETY: dispatch context (IF cleared, no reentrancy); the static
-    // is the sole owner after the handoff (NIC_OPT pattern).
-    let Some((bar0, ring)) = (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
-    else {
-        return TaskFlow::Continue;
-    };
-    let mut buf = [0u8; 2048];
-    for _ in 0..16 {
-        // SAFETY: BAR0 identity-mapped (the probe + sweep proved it);
-        // the ring is sole-owned by this task after the handoff.
-        let Some(n) = (unsafe { i340::rx_recv(*bar0, ring, &mut buf) }) else {
-            I340_NONE.fetch_add(1, Ordering::Relaxed);
-            break;
-        };
-        I340_FEED.fetch_add(1, Ordering::Relaxed);
-        feed_handle(&buf, n);
-    }
-    TaskFlow::Continue
-}
 
 /// Task: read LBA 0 through the `BlockDevice` trait and verify the
 /// magic. Retires after 3 successful reads; a failure retires the
@@ -3270,9 +3236,9 @@ extern "C" fn kernel_main() -> ! {
                                 break;
                             }
                         }
-                        // The task handoff: task_i340_rx owns the ring
-                        // from the scheduler spawn on (the tail index
-                        // carries the inline window's consumption; the
+                        // The window handoff: the INLINE feed window
+                        // owns the ring from here (the tail index
+                        // carries the gate window's consumption; the
                         // chip's RDH/RDT are the shared truth).
                         unsafe {
                             (*core::ptr::addr_of_mut!(I340_RX)) =
@@ -3821,12 +3787,10 @@ extern "C" fn kernel_main() -> ! {
     let _ = fresh.spawn("sleeper", task_sleeper);
     let _ = fresh.spawn("blockcheck", task_blockcheck);
     let _ = fresh.spawn("rxcheck", task_rx);
-    // The I340 poller's spawn is LOUD: the slot table was once full
-    // (Scheduler<5> with six tasks) and the swallowed Err left the
-    // data-plane ingress dark while every gate looked green.
-    if fresh.spawn("i340rx", task_i340_rx).is_err() {
-        uart.write_str("I340: task spawn FAILED (slot table full)\n");
-    }
+    // NOTE: the I340 poller task is RETIRED — the feed window polls
+    // inline on the boot thread instead (an RDT write storm from ISR
+    // context wedged the 82580's CSR space once, measured). The
+    // I340_RX static hands the armed ring to the window.
     // SAFETY: see above.
     unsafe { *sched = Some(fresh) };
 
@@ -3975,22 +3939,35 @@ extern "C" fn kernel_main() -> ! {
         AP_DISPATCH.load(core::sync::atomic::Ordering::Relaxed) as u32,
     );
     uart.write_str("\n");
-    // ---- The feed window (tranche 3): 5 s with the PIT dispatch
-    // live. The run is CLI'd after the AP bring-up — the pollers
-    // (rxcheck, i340rx) only dispatch in here, draining their rings
-    // into the shared demux+decode (across the APs) with the wire-to-
-    // trade stamps. The sender broadcasts on the LAN throughout.
+    // ---- The feed window (tranche 3): 5 s of inline polling on the
+    // boot thread — the PROVEN pattern (the 395-frame gate window):
+    // rx_recv + feed_handle + one rx_kick per pass. The ISR-context
+    // poller is retired (an RDT write storm from the dispatch wedged
+    // the CSR space once, measured); the sender broadcasts throughout.
     {
         use core::sync::atomic::Ordering;
         uart.write_str("I340: feed window open (5s)\n");
         let start = TIMER_TICKS.load(Ordering::Relaxed);
-        // SAFETY: the IDT is up (timer_start), the handlers are the
-        // proved register-preserving ISRs — the StiSafe contract.
-        unsafe { core::arch::asm!("sti", options(nostack)) };
-        while TIMER_TICKS.load(Ordering::Relaxed).saturating_sub(start) < 5000 {
-            core::hint::spin_loop();
+        let mut buf = [0u8; 2048];
+        loop {
+            // SAFETY: BAR0 identity-mapped; the ring is armed and
+            // boot-thread-owned (the handoff static is unused here).
+            if let Some((bar0, ring)) =
+                (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
+            {
+                while let Some(n) =
+                    (unsafe { i340::rx_recv(*bar0, ring, &mut buf) })
+                {
+                    I340_FEED.fetch_add(1, Ordering::Relaxed);
+                    feed_handle(&buf, n);
+                }
+                unsafe { i340::rx_kick(*bar0, ring) };
+            }
+            let now = TIMER_TICKS.load(Ordering::Relaxed);
+            if now.saturating_sub(start) >= 5000 {
+                break;
+            }
         }
-        unsafe { core::arch::asm!("cli", options(nostack)) };
         uart.write_str("I340: feed window closed\n");
     }
 
@@ -4160,24 +4137,6 @@ extern "C" fn kernel_main() -> ! {
             i += 1;
         }
         i += push_dec(&mut tag[i..], LAT_N.load(Ordering::Relaxed));
-        for c in b" polls=" {
-            tag[i] = *c;
-            i += 1;
-        }
-        i += push_dec(&mut tag[i..], I340_POLLS.load(Ordering::Relaxed));
-        for c in b" none=" {
-            tag[i] = *c;
-            i += 1;
-        }
-        i += push_dec(&mut tag[i..], I340_NONE.load(Ordering::Relaxed));
-        for c in b" blink=" {
-            tag[i] = *c;
-            i += 1;
-        }
-        i += push_dec(
-            &mut tag[i..],
-            TASK_RUNS.load(core::sync::atomic::Ordering::Relaxed),
-        );
         let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK I340INGRESS");
         if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
             let _ = beacon(nic, &mut uart, tag_str);
