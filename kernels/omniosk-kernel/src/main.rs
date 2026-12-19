@@ -3975,6 +3975,25 @@ extern "C" fn kernel_main() -> ! {
         AP_DISPATCH.load(core::sync::atomic::Ordering::Relaxed) as u32,
     );
     uart.write_str("\n");
+    // ---- The feed window (tranche 3): 5 s with the PIT dispatch
+    // live. The run is CLI'd after the AP bring-up — the pollers
+    // (rxcheck, i340rx) only dispatch in here, draining their rings
+    // into the shared demux+decode (across the APs) with the wire-to-
+    // trade stamps. The sender broadcasts on the LAN throughout.
+    {
+        use core::sync::atomic::Ordering;
+        uart.write_str("I340: feed window open (5s)\n");
+        let start = TIMER_TICKS.load(Ordering::Relaxed);
+        // SAFETY: the IDT is up (timer_start), the handlers are the
+        // proved register-preserving ISRs — the StiSafe contract.
+        unsafe { core::arch::asm!("sti", options(nostack)) };
+        while TIMER_TICKS.load(Ordering::Relaxed).saturating_sub(start) < 5000 {
+            core::hint::spin_loop();
+        }
+        unsafe { core::arch::asm!("cli", options(nostack)) };
+        uart.write_str("I340: feed window closed\n");
+    }
+
     uart.write_str("HALT (idle, 1 kHz tick)\n");
     // ---- receive summary: the last beacon reports what the ring saw
     // over the whole run (the rxcheck task has been polling since the
