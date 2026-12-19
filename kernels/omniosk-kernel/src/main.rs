@@ -1963,7 +1963,7 @@ fn timer_smoke(min_ticks: usize, max_iterations: usize) -> usize {
 /// Task slots dispatched by the PIT ISR (round-robin, omni-task).
 /// `None` until kernel_main builds the scheduler; the ISR skips
 /// dispatch while it is absent (pre-registration ticks are safe).
-static mut SCHED: Option<Scheduler<5>> = None;
+static mut SCHED: Option<Scheduler<6>> = None;
 
 /// The live NVMe session, handed to the blockcheck task by kernel_main
 /// after the smoke (the omni-block seam, task-consumed).
@@ -3812,7 +3812,12 @@ extern "C" fn kernel_main() -> ! {
     let _ = fresh.spawn("sleeper", task_sleeper);
     let _ = fresh.spawn("blockcheck", task_blockcheck);
     let _ = fresh.spawn("rxcheck", task_rx);
-    let _ = fresh.spawn("i340rx", task_i340_rx);
+    // The I340 poller's spawn is LOUD: the slot table was once full
+    // (Scheduler<5> with six tasks) and the swallowed Err left the
+    // data-plane ingress dark while every gate looked green.
+    if fresh.spawn("i340rx", task_i340_rx).is_err() {
+        uart.write_str("I340: task spawn FAILED (slot table full)\n");
+    }
     // SAFETY: see above.
     unsafe { *sched = Some(fresh) };
 
