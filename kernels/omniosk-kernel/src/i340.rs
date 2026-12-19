@@ -433,6 +433,47 @@ pub unsafe fn rx_poll(probe: &Probe, ring: &mut RxRing) -> RxPoll {
     out
 }
 
+/// Consumes ONE completed frame: copies up to `out.len()` bytes into
+/// `out`, re-arms the descriptor with its buffer, bumps RDT, and
+/// returns the wire length. `None` = the ring is drained or the next
+/// descriptor's DD is not yet written (the head has not reached it).
+///
+/// # Safety
+/// BAR0 identity-mapped; the ring was armed by `rx_program` and only
+/// this caller owns it (IF-cleared dispatch or the boot thread).
+pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<usize> {
+    let rdh = csr32(bar0, REG_RDH);
+    if ring.tail == (rdh as usize) % RX_DESCS {
+        return None;
+    }
+    let d = core::ptr::read_volatile(ring.ring_ptr.add(ring.tail));
+    if d.status & omniosk::i340_desc::rx_status::DD == 0 {
+        return None;
+    }
+    let len = d.length as usize;
+    let bp = ring.bufs_ptr[ring.tail];
+    let n = len.min(out.len());
+    for (k, b) in out.iter_mut().take(n).enumerate() {
+        // SAFETY: the buffer page is ours; DD was read before the copy.
+        *b = core::ptr::read_volatile(bp.add(k));
+    }
+    // Re-arm: same buffer, status cleared, handed back via RDT.
+    core::ptr::write_volatile(
+        ring.ring_ptr.add(ring.tail),
+        omniosk::i340_desc::RxDescLegacy {
+            address: ring.bufs_phys[ring.tail] as u64,
+            length: 0,
+            checksum: 0,
+            status: 0,
+            errors: 0,
+            vlan_tag: 0,
+        },
+    );
+    ring.tail = (ring.tail + 1) % RX_DESCS;
+    csr32_wr(bar0, REG_RDT, ring.tail as u32);
+    Some(len)
+}
+
 /// The internal receive packet buffer size register, for the run's
 /// evidence line: RO, EEPROM-loaded — if RDH never moves with this
 /// nonzero, the starvation theory is dead and the ring itself is next.

@@ -2053,83 +2053,123 @@ fn task_rx(_ctx: &mut TaskCtx) -> TaskFlow {
             break;
         };
         RX_FRAMES.fetch_add(1, Ordering::Relaxed);
-        // Wire: frame arrival timestamp (the decode+decide path is
-        // microseconds; no serialization fence needed).
-        let t0 = rdtsc();
-        // Feed demux: ethertype 0x0800, protocol UDP, dst port the
-        // feed port. The dst IP is deliberately not matched — feed
-        // datagrams may arrive broadcast (192.168.1.255) while the
-        // board's stack is down.
-        if n >= 82
-            && buf[12] == 0x08
-            && buf[13] == 0x00
-            && buf[23] == 17
-            && buf[36] == (FEED_PORT >> 8) as u8
-            && buf[37] == (FEED_PORT & 0xFF) as u8
+        feed_handle(&buf, n);
+    }
+    TaskFlow::Continue
+}
+
+/// The feed demux+decode body shared by both pollers (the RTL8168
+/// beacon ring via task_rx, the I340 data-plane ring via
+/// task_i340_rx): demux (ethertype 0x0800, protocol UDP, dst port the
+/// feed port; the dst IP is deliberately not matched — feed datagrams
+/// may arrive broadcast (192.168.1.255) while the board's stack is
+/// down), decode the SBE tick, persist it, fire the spread rule, and
+/// stamp wire-to-trade.
+fn feed_handle(buf: &[u8; 2048], n: usize) {
+    use core::sync::atomic::Ordering;
+    // Wire: frame arrival timestamp (the decode+decide path is
+    // microseconds; no serialization fence needed).
+    let t0 = rdtsc();
+    if !(n >= 82
+        && buf[12] == 0x08
+        && buf[13] == 0x00
+        && buf[23] == 17
+        && buf[36] == (FEED_PORT >> 8) as u8
+        && buf[37] == (FEED_PORT & 0xFF) as u8)
+    {
+        return;
+    }
+    RX_FEED.fetch_add(1, Ordering::Relaxed);
+    // tick-to-trade: decode the SBE tick (omni-md::strategy
+    // never sees the wire, only the 40-byte frame), fire the
+    // spread rule, then seed the bid reference from THIS frame
+    // — decide returns None for the first tick (no reference)
+    // and the reference must advance regardless, or no tick
+    // ever gets a previous bid to compare against.
+    let this_bid = u64::from_le_bytes(buf[58..66].try_into().unwrap_or([0; 8]));
+    let prev = PREV_VALID.load(Ordering::Relaxed);
+    let prev_bid = LAST_BID.load(Ordering::Relaxed);
+    let prev_opt = if prev { Some(prev_bid) } else { None };
+    // Persistence: every DECODED tick (independent of the
+    // strategy's opinion) is pushed into the omni-tick segment.
+    // Decode through omni-md::frame_to_tick — the SBE header is
+    // validated and the body fields map in the right order
+    // (instrument@8, flags@12, bid@16, ask@24, ts@32).
+    let mut rx_frame = [0u8; 40];
+    if let Some(src) = buf.get(42..82) {
+        rx_frame.copy_from_slice(src);
+    }
+    if let Some(tick) = decode_frame(&rx_frame) {
+        // SAFETY: static mut with a sole writer (the PIT-dispatched
+        // pollers, sequential — no reentrancy).
+        let Some(seg_buf) = (unsafe { core::ptr::addr_of_mut!(SEG_BUF).as_mut() })
+        else {
+            return;
+        };
+        // open validates an existing populated segment (CRC
+        // recomputed from the record region); a fresh/foreign
+        // buffer is initialized in place.
+        let mut seg = if let Some(s) = omni_tick::SegmentBuf::open(seg_buf) {
+            s
+        } else {
+            let Some(s) = omni_tick::SegmentBuf::init(seg_buf) else {
+                return;
+            };
+            s
+        };
+        seg.push(&tick);
+    }
+    if let Some((side, _tick)) = omni_md::strategy::decide(&buf[42..82], prev_opt) {
+        FEED_DEC.fetch_add(1, Ordering::Relaxed);
+        if side == omni_md::strategy::Side::Buy || side == omni_md::strategy::Side::Sell
         {
-            RX_FEED.fetch_add(1, Ordering::Relaxed);
-            // tick-to-trade: decode the SBE tick (omni-md::strategy
-            // never sees the wire, only the 40-byte frame), fire the
-            // spread rule, then seed the bid reference from THIS frame
-            // — decide returns None for the first tick (no reference)
-            // and the reference must advance regardless, or no tick
-            // ever gets a previous bid to compare against.
-            let this_bid = u64::from_le_bytes(buf[58..66].try_into().unwrap_or([0; 8]));
-            let prev = PREV_VALID.load(Ordering::Relaxed);
-            let prev_bid = LAST_BID.load(Ordering::Relaxed);
-            let prev_opt = if prev { Some(prev_bid) } else { None };
-            // Persistence: every DECODED tick (independent of the
-            // strategy's opinion) is pushed into the omni-tick segment.
-            // Decode through omni-md::frame_to_tick — the SBE header is
-            // validated and the body fields map in the right order
-            // (instrument@8, flags@12, bid@16, ask@24, ts@32).
-            let mut rx_frame = [0u8; 40];
-            if let Some(src) = buf.get(42..82) {
-                rx_frame.copy_from_slice(src);
-            }
-            if let Some(tick) = decode_frame(&rx_frame) {
-                // SAFETY: static mut with a sole writer (task_rx in the
-                // PIT dispatch — no reentrancy).
-                let Some(seg_buf) =
-                    (unsafe { core::ptr::addr_of_mut!(SEG_BUF).as_mut() })
-                else {
-                    return TaskFlow::Continue;
-                };
-                // open validates an existing populated segment (CRC
-                // recomputed from the record region); a fresh/foreign
-                // buffer is initialized in place.
-                let mut seg =
-                    if let Some(s) = omni_tick::SegmentBuf::open(seg_buf) {
-                        s
-                    } else {
-                        let Some(s) = omni_tick::SegmentBuf::init(seg_buf) else {
-                            return TaskFlow::Continue;
-                        };
-                        s
-                    };
-                seg.push(&tick);
-            }
-            if let Some((side, _tick)) = omni_md::strategy::decide(&buf[42..82], prev_opt) {
-                FEED_DEC.fetch_add(1, Ordering::Relaxed);
-                if side == omni_md::strategy::Side::Buy || side == omni_md::strategy::Side::Sell
-                {
-                    FEED_TRADES.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            // Wire-to-trade: TSC across demux+decode+persist-buffer+
-            // decide, converted via the 50 ms PIT calibration
-            // (ns = cycles * 50e6 / cycles-per-50ms).
-            let t1 = rdtsc();
-            let cal = TSC_CAL.load(Ordering::Relaxed);
-            if cal > 0 {
-                let ns = t1.saturating_sub(t0).saturating_mul(50_000_000) / cal;
-                LAT_LAST.store(ns, Ordering::Relaxed);
-                LAT_MAX.fetch_max(ns, Ordering::Relaxed);
-                LAT_N.fetch_add(1, Ordering::Relaxed);
-            }
-            LAST_BID.store(this_bid, Ordering::Relaxed);
-            PREV_VALID.store(true, Ordering::Relaxed);
+            FEED_TRADES.fetch_add(1, Ordering::Relaxed);
         }
+    }
+    // Wire-to-trade: TSC across demux+decode+persist-buffer+
+    // decide, converted via the 50 ms PIT calibration
+    // (ns = cycles * 50e6 / cycles-per-50ms).
+    let t1 = rdtsc();
+    let cal = TSC_CAL.load(Ordering::Relaxed);
+    if cal > 0 {
+        let ns = t1.saturating_sub(t0).saturating_mul(50_000_000) / cal;
+        LAT_LAST.store(ns, Ordering::Relaxed);
+        LAT_MAX.fetch_max(ns, Ordering::Relaxed);
+        LAT_N.fetch_add(1, Ordering::Relaxed);
+    }
+    LAST_BID.store(this_bid, Ordering::Relaxed);
+    PREV_VALID.store(true, Ordering::Relaxed);
+}
+
+/// The I340 RX handoff (the data-plane NIC): armed in the probe phase
+/// after the ring's inline gate, polled by task_i340_rx from the task
+/// window on (the NIC_OPT pattern).
+static mut I340_RX: Option<(u32, i340::RxRing)> = None;
+/// Frames received through the I340's ring (the data-plane ingress).
+static I340_FEED: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+/// Task: poll the I340's RX ring (the data-plane NIC, tranche 3) —
+/// the same feed demux+decode body as task_rx, up to 16 frames per
+/// tick. The feed now arrives on the port the project wrote the
+/// driver for, and the decode still runs across the APs.
+fn task_i340_rx(_ctx: &mut TaskCtx) -> TaskFlow {
+    use core::sync::atomic::Ordering;
+    // SAFETY: dispatch context (IF cleared, no reentrancy); the static
+    // is the sole owner after the handoff (NIC_OPT pattern).
+    let Some((bar0, ring)) = (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
+    else {
+        return TaskFlow::Continue;
+    };
+    let mut buf = [0u8; 2048];
+    for _ in 0..16 {
+        // SAFETY: BAR0 identity-mapped (the probe + sweep proved it);
+        // the ring is sole-owned by this task after the handoff.
+        let Some(n) = (unsafe { i340::rx_recv(*bar0, ring, &mut buf) }) else {
+            break;
+        };
+        I340_FEED.fetch_add(1, Ordering::Relaxed);
+        feed_handle(&buf, n);
     }
     TaskFlow::Continue
 }
@@ -3221,6 +3261,14 @@ extern "C" fn kernel_main() -> ! {
                                 break;
                             }
                         }
+                        // The task handoff: task_i340_rx owns the ring
+                        // from the scheduler spawn on (the tail index
+                        // carries the inline window's consumption; the
+                        // chip's RDH/RDT are the shared truth).
+                        unsafe {
+                            (*core::ptr::addr_of_mut!(I340_RX)) =
+                                Some((p.bar0, ring));
+                        }
                     }
                 }
             }
@@ -3764,6 +3812,7 @@ extern "C" fn kernel_main() -> ! {
     let _ = fresh.spawn("sleeper", task_sleeper);
     let _ = fresh.spawn("blockcheck", task_blockcheck);
     let _ = fresh.spawn("rxcheck", task_rx);
+    let _ = fresh.spawn("i340rx", task_i340_rx);
     // SAFETY: see above.
     unsafe { *sched = Some(fresh) };
 
@@ -4036,6 +4085,53 @@ extern "C" fn kernel_main() -> ! {
         // 0xB4 = dump send refused (or hex invalid), 0xB5 = sent.
         wdt_diag(&mut ports, if tx_dump_ok { 0xB5 } else { 0xB4 });
         uart.write_str("RX: ");
+        uart.write_str(tag_str);
+        uart.write_str("\n");
+    }
+
+    // The I340 ingress verdict (tranche 3): what the data-plane ring
+    // saw and fed into the decode pipeline, on its own line. The
+    // dec/trades/lat counters are shared with the beacon ring's
+    // poller — with the beacon NIC uncabled they are pure I340.
+    {
+        use core::sync::atomic::Ordering;
+        let mut tag = [0u8; 96];
+        let mut i = 0usize;
+        for c in b"OMNIOSK I340INGRESS: frames=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], I340_FEED.load(Ordering::Relaxed));
+        for c in b" dec=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], FEED_DEC.load(Ordering::Relaxed));
+        for c in b" trades=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], FEED_TRADES.load(Ordering::Relaxed));
+        for c in b" lat=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], LAT_LAST.load(Ordering::Relaxed) as usize);
+        for c in b"ns max=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], LAT_MAX.load(Ordering::Relaxed) as usize);
+        for c in b"ns n=" {
+            tag[i] = *c;
+            i += 1;
+        }
+        i += push_dec(&mut tag[i..], LAT_N.load(Ordering::Relaxed));
+        let tag_str = core::str::from_utf8(&tag[..i]).unwrap_or("OMNIOSK I340INGRESS");
+        if let Some(nic) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
+            let _ = beacon(nic, &mut uart, tag_str);
+        }
+        uart.write_str("I340: ");
         uart.write_str(tag_str);
         uart.write_str("\n");
     }
