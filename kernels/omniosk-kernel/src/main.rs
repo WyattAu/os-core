@@ -3351,6 +3351,13 @@ extern "C" fn kernel_main() -> ! {
                         ef.0[43] = 0xBE;
                         ef.0[44] = 0xAD;
                         ef.0[45] = 0xDE;
+                        // The UDP checksum (frame bytes 40-41) covers
+                        // the payload — the flip invalidates it and
+                        // the receiver's IP stack drops the datagram
+                        // before any socket sees it. Zero = no
+                        // checksum (the UDP spec's escape hatch).
+                        ef.0[40] = 0;
+                        ef.0[41] = 0;
                         ef.1 = n;
                         ECHO_HAVE.store(true, Ordering::Relaxed);
                     }
