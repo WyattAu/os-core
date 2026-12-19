@@ -3374,20 +3374,18 @@ extern "C" fn kernel_main() -> ! {
             if let Some((probe, ring)) =
                 (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
             {
-                while let Some(n) =
-                    (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
-                {
+                let mut frame_stamp = 0u64;
+                while let Some(n) = (unsafe {
+                    i340::rx_recv(probe.bar0, ring, &mut buf, &mut frame_stamp)
+                }) {
                     I340_FEED.fetch_add(1, Ordering::Relaxed);
-                    // The wire stamp: the chip's reception time of the
-                    // FIRST frame this window (the RXSTMP latch holds
-                    // the most recent frame's stamp — read immediately
-                    // after the DD consume).
+                    // The wire stamp: the frame's OWN reception
+                    // timestamp (the chip wrote it into the buffer's
+                    // first 8 bytes — TSYNCRXCTL.TS), read at the
+                    // consume. This is the per-frame silicon stamp
+                    // tranche 4 asked for.
                     if !got_first {
-                        first_rxstamp = unsafe {
-                            (*core::ptr::addr_of_mut!(I340_RX))
-                                .as_ref()
-                                .map_or(0u64, |(p, _r)| i340::rxstamp_read(p.bar0))
-                        };
+                        first_rxstamp = frame_stamp;
                         first_consume_cyc = rdtsc();
                         got_first = true;
                     }
@@ -4304,9 +4302,9 @@ extern "C" fn kernel_main() -> ! {
             if let Some((probe, ring)) =
                 (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
             {
-                while let Some(n) =
-                    (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
-                {
+                while let Some(n) = (unsafe {
+                    i340::rx_recv(probe.bar0, ring, &mut buf, &mut 0u64)
+                }) {
                     I340_FEED_LATE.fetch_add(1, Ordering::Relaxed);
                     feed_handle(&buf, n);
                 }

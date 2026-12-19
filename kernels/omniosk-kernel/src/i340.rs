@@ -531,7 +531,12 @@ pub unsafe fn rx_poll(probe: &Probe, ring: &mut RxRing) -> RxPoll {
 /// # Safety
 /// BAR0 identity-mapped; the ring was armed by `rx_program` and only
 /// this caller owns it (IF-cleared dispatch or the boot thread).
-pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<usize> {
+pub unsafe fn rx_recv(
+    bar0: u32,
+    ring: &mut RxRing,
+    out: &mut [u8],
+    stamp: &mut u64,
+) -> Option<usize> {
     let rdh = csr32(bar0, REG_RDH);
     if ring.tail == (rdh as usize) % RX_DESCS {
         return None;
@@ -542,10 +547,20 @@ pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<us
     }
     let len = d.length as usize;
     let bp = ring.bufs_ptr[ring.tail];
-    let n = len.min(out.len());
-    for (k, b) in out.iter_mut().take(n).enumerate() {
+    // With TSYNCRXCTL.TS set the buffer leads with the 8-byte
+    // reception timestamp (LE u64 ns, SYSTIM domain); the packet data
+    // follows. The stamp is read from the buffer and the copy skips
+    // it — the caller's offsets stay the legacy wire layout.
+    let mut s0 = [0u8; 8];
+    for (k, b) in s0.iter_mut().enumerate() {
         // SAFETY: the buffer page is ours; DD was read before the copy.
         *b = core::ptr::read_volatile(bp.add(k));
+    }
+    *stamp = u64::from_le_bytes(s0);
+    let n = len.min(out.len() + 8).saturating_sub(8);
+    for (k, b) in out.iter_mut().take(n).enumerate() {
+        // SAFETY: the buffer page is ours; DD was read before the copy.
+        *b = core::ptr::read_volatile(bp.add(8 + k));
     }
     // Re-arm: same buffer, status cleared, handed back via RDT.
     core::ptr::write_volatile(
@@ -561,7 +576,7 @@ pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<us
     );
     ring.tail = (ring.tail + 1) % RX_DESCS;
     rdt_write(bar0, ring.tail);
-    Some(len)
+    Some(n)
 }
 
 /// Re-bumps the fetch window (RDT = tail) without consuming: the chip
@@ -651,15 +666,18 @@ pub fn tdh_read(bar0: u32) -> u32 {
     csr32(bar0, REG_TDH)
 }
 
-/// Arms ALL-PACKET reception timestamps: TSYNCRXCTL.EN (bit 4) +
-/// Type = 100b (bits 3:1 — time stamp all packets, datasheet 7.17.1).
-/// RXSTMPL/H then latch the SYSTIM-domain reception time of the most
-/// recent frame. ALSO clears TSAUXC bit 31: the SYSTIM clock is
-/// disabled at reset and the stamps count nothing without it (the
+/// Arms ALL-PACKET reception timestamps + the timestamp placement:
+/// TSYNCRXCTL.EN (bit 4) + Type = 100b (bits 3:1, all packets) + TS
+/// (bit 30 — place the 8-byte reception timestamp at the BEGINNING of
+/// each received frame's buffer, datasheet 7.17: "Timestamp is placed
+/// only in buffers of received packets that meet the criteria defined
+/// in the TSYNCRXCTL.Type field"). RXSTMPL/H then latch the most
+/// recent frame's stamp. ALSO clears TSAUXC bit 31: the SYSTIM clock
+/// is disabled at reset and the stamps count nothing without it (the
 /// first run's wirelat never printed — s_open == s_close == 0,
 /// measured).
 pub fn rxstamp_arm(bar0: u32) {
-    csr32_wr(bar0, REG_TSYNCRXCTL, 0x0000_0018);
+    csr32_wr(bar0, REG_TSYNCRXCTL, 0x4000_0018);
     csr32_wr(bar0, REG_TSAUXC, csr32(bar0, REG_TSAUXC) & !0x8000_0000);
     csr32_wr(bar0, REG_TIMINCA, 0);
 }
