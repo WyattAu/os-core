@@ -56,6 +56,23 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-20 (late) — the sender calibration: the switch's trip is
+  cumulative, not rate-based**: on a fresh LAN (after ~2 h of quiet)
+  100 fps sustained × 60 s delivered 6,000/6,000 frames — 100%. The
+  earlier trips all followed HOURS of continuous flooding: the
+  suppression counts over a long window and the lockout persists
+  hours (the recovery observed twice: ~30 min once, 19+ h after a
+  saturated counter). Suppressed traffic may also refresh the counter
+  (the sends during a lockout kept it alive). THE OPERATING RULE: the
+  sender bursts ≤ 90 s, ≥ 10 min between runs, absolute silence on
+  recovery. An autonomous recovery script is armed
+  (`/tmp/recovery-run.sh`: 65 min of silence → the fn3 chatter
+  verification → fire once with the calibrated sender → capture the
+  verdicts to /tmp/recovery.log — with a second 65-min window and a
+  manual-investigation fallback). The serial capture must be
+  restarted after every board reset (the FTDI re-enumeration kills
+  the old cat's fd silently — the log froze at 21:24 while the
+  process lived).
 - **2026-12-20 (night) — the IGMP join builder landed; the multicast
   delivery still blocked by the switch's configuration**: the kernel
   TXs an IGMPv2 membership report for 239.10.10.10 at the phase and
