@@ -3358,6 +3358,11 @@ extern "C" fn kernel_main() -> ! {
                         // checksum (the UDP spec's escape hatch).
                         ef.0[40] = 0;
                         ef.0[41] = 0;
+                        // The source MAC becomes THIS port's station
+                        // address: a frame claiming the sender's MAC
+                        // is dropped on the switch/AP path (measured).
+                        let mac = i340::mac_read(probe.bar0);
+                        ef.0[6..12].copy_from_slice(&mac);
                         ef.1 = n;
                         ECHO_HAVE.store(true, Ordering::Relaxed);
                     }

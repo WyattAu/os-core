@@ -620,6 +620,25 @@ pub struct TxRing {
     pub buf_ptr: *mut u8,
 }
 
+/// The port's station MAC (RAL0 at 0x5400/0x5404), for the echo's
+/// source address: frames claiming an unlearned source MAC are
+/// dropped somewhere on the switch/AP path (measured: the DEADBEEF
+/// echo never reached the operator PC carrying the sender's source
+/// MAC, while 28k sender frames did).
+#[must_use]
+pub fn mac_read(bar0: u32) -> [u8; 6] {
+    let lo = csr32(bar0, 0x5400);
+    let hi = csr32(bar0, 0x5404);
+    [
+        (lo & 0xFF) as u8,
+        ((lo >> 8) & 0xFF) as u8,
+        ((lo >> 16) & 0xFF) as u8,
+        ((lo >> 24) & 0xFF) as u8,
+        (hi & 0xFF) as u8,
+        ((hi >> 8) & 0xFF) as u8,
+    ]
+}
+
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
 /// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
 /// completion rides the RS command bit (the per-descriptor status
