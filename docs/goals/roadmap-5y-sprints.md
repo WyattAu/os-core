@@ -56,6 +56,19 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-20 (night) — the IGMP join builder landed; the multicast
+  delivery still blocked by the switch's configuration**: the kernel
+  TXs an IGMPv2 membership report for 239.10.10.10 at the phase and
+  every window open (`igmp join sent` verified on the serial) — the
+  multicast frames still do not reach fn3, under continuous AND burst
+  multicast patterns. The remaining variable is the switch itself:
+  the snooping mode, the multicast storm-control thresholds, or the
+  port configuration — the next session opens with the fleet's switch
+  management (the homelab-network skill). Fallback options if the
+  switch resists: the TSSDP/SDP-based external timestamp input (the
+  spec update notes the SDP path is unreliable), or the run-design
+  change (the feed sender on the board's own LAN segment). Everything
+  else from tonight stands.
 - **2026-12-20 — the tranche-2 starvation theory RETIRED (contaminated
   by the switch's broadcast storm control)**: hours of continuous
   100 fps broadcast tripped the switch's storm control — fn3 received
