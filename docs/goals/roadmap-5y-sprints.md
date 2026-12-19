@@ -56,6 +56,23 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-19 (late) — tranche 1 closed, tranche 2's power-management
+  theories eliminated**: the TSC calibration now runs before the feed
+  window — every data-plane frame gets a wire-to-trade stamp (n=512,
+  was n=8 of 509). The latency MODEL is measured: the AP-dispatch
+  decode path costs ~37 µs/frame typical (the early window's average),
+  the inline path 1647 ns — the decode path choice dominates by ~22×,
+  so the pipeline-liveness redesign and the SYSTIM hardware stamps
+  gate any honest HFT-grade number (the MAX of 2.5 s is the late
+  window's stopped-pipeline handshake timeout, not wire latency). The
+  root-port starvation investigation eliminated BOTH power-management
+  mechanisms: the starvation survives the LnkCtl ASPM clear AND the
+  LNKCTL2 L1.1/L1.2 substate clear, both ends cleared, reproduced
+  (late=3 of 501 twice). Remaining suspects: the root port's VC/TC
+  arbitration, the NVMe's burst behavior starving descriptor/DMAC
+  requests, or root-port credit logic — the next instrument is a DMA
+  latency probe with the NVMe quiesced vs loaded, then the VC
+  arbitration config.
 - **2026-12-19 (late) — the feed demo on real ingress (tranche 3, gate
   closed)**: 501 frames captured through the I340's own RX ring in a
   5-second window (the sender's full 100 fps — zero drops), decoded as
