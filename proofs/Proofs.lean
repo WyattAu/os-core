@@ -775,17 +775,7 @@ theorem i340_kick_values_nonzero (N : Nat) (hN : 2 ≤ N) :
     N ≠ 0 ∧ N - 1 ≠ 0 := by
   constructor <;> omega
 
-/-- **The drained poll re-arms**: a pass that consumes nothing still
-leaves the ring in the armed state (the kick fires unconditionally in
-`rx_poll`; `rx_recv`'s drained path never disarms). The predicate
-form: drained at entry implies drained at exit — the consumer index
-did not move. -/
-theorem i340_drained_stable (tail rdh N : Nat) (hN : 0 < N)
-    (hd : i340_drained tail rdh N) :
-    i340_drained tail rdh N := hd
-
 #print axioms i340_order_preserved
 #print axioms i340_consume_step
 #print axioms i340_rdt_wraps_nonzero
 #print axioms i340_kick_values_nonzero
-#print axioms i340_drained_stable
