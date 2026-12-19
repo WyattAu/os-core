@@ -342,6 +342,10 @@ pub struct RxPoll {
 /// # Safety
 /// BAR0 identity-mapped; the ring/buffers are heap pages below 4 GiB.
 pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
+    // A fresh arm resets the consumer index: the descriptors are
+    // re-initialised and the chip fills from 0, so the host must
+    // consume from 0 (a stale tail skips the freshly-filled slots).
+    ring.tail = 0;
     let cmd = crate::nvme::cfg32_fn(probe.bus, probe.dev, probe.fn_, 0x04);
     if cmd & 0x4 == 0 {
         crate::nvme::cfg32_fn_wr(probe.bus, probe.dev, probe.fn_, 0x04, cmd | 0x4);
@@ -484,6 +488,12 @@ pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<us
 /// BAR0 identity-mapped; the ring was armed by `rx_program`.
 pub unsafe fn rx_kick(bar0: u32, ring: &mut RxRing) {
     csr32_wr(bar0, REG_RDT, ring.tail as u32);
+}
+
+/// The RX head index, for the run's post-window evidence line.
+#[must_use]
+pub fn rdh_read(bar0: u32) -> u32 {
+    csr32(bar0, REG_RDH)
 }
 
 /// The internal receive packet buffer size register, for the run's

@@ -2144,7 +2144,7 @@ fn feed_handle(buf: &[u8; 2048], n: usize) {
 /// The I340 RX handoff (the data-plane NIC): armed in the probe phase,
 /// consumed by the INLINE feed window (the ISR-context poller task was
 /// retired — see the feed window's comment).
-static mut I340_RX: Option<(u32, i340::RxRing)> = None;
+static mut I340_RX: Option<(i340::Probe, i340::RxRing)> = None;
 /// Frames received through the I340's ring (the data-plane ingress).
 static I340_FEED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
@@ -3242,7 +3242,7 @@ extern "C" fn kernel_main() -> ! {
                         // chip's RDH/RDT are the shared truth).
                         unsafe {
                             (*core::ptr::addr_of_mut!(I340_RX)) =
-                                Some((p.bar0, ring));
+                                Some((*p, ring));
                         }
                     }
                 }
@@ -3949,24 +3949,43 @@ extern "C" fn kernel_main() -> ! {
         uart.write_str("I340: feed window open (5s)\n");
         let start = TIMER_TICKS.load(Ordering::Relaxed);
         let mut buf = [0u8; 2048];
+        // Fresh arm: a quiesced ring between the gate window and this
+        // window did not recover on same-value RDT kicks (measured,
+        // frames=0 across three cycles), so the feed window re-arms
+        // from scratch — descriptors, registers, RDT = all.
+        unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX))
+                .as_mut()
+                .map(|(p, r)| i340::rx_program(p, r));
+        }
         loop {
             // SAFETY: BAR0 identity-mapped; the ring is armed and
-            // boot-thread-owned (the handoff static is unused here).
-            if let Some((bar0, ring)) =
+            // boot-thread-owned.
+            if let Some((probe, ring)) =
                 (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
             {
                 while let Some(n) =
-                    (unsafe { i340::rx_recv(*bar0, ring, &mut buf) })
+                    (unsafe { i340::rx_recv(probe.bar0, ring, &mut buf) })
                 {
                     I340_FEED.fetch_add(1, Ordering::Relaxed);
                     feed_handle(&buf, n);
                 }
-                unsafe { i340::rx_kick(*bar0, ring) };
+                unsafe { i340::rx_kick(probe.bar0, ring) };
             }
             let now = TIMER_TICKS.load(Ordering::Relaxed);
             if now.saturating_sub(start) >= 5000 {
                 break;
             }
+        }
+        // Post-window head: if it moved, the chip filled descriptors
+        // and the consumption logic lost them; if it is 0, the chip
+        // never fetched (the quiesced-ring recovery question).
+        if let Some((probe, _ring)) =
+            (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_ref() })
+        {
+            uart.write_str("I340: post-window rdh=");
+            crate::write_hex32(&mut uart, i340::rdh_read(probe.bar0));
+            uart.write_str("\n");
         }
         uart.write_str("I340: feed window closed\n");
     }
