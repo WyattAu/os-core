@@ -3727,6 +3727,10 @@ extern "C" fn kernel_main() -> ! {
             }
         }
         cmos::write_stage(&mut ports, cmos::STAGE_NVME_START);
+        // The root-port arbitration instrument: cap the NVMe's DMA
+        // bursts BEFORE the smoke, so the late A/B window measures
+        // the co-resident-DMA starvation with short bursts.
+        nvme::mrrs_cap_128();
         let mut nvme_session = nvme::smoke(&nvme_pages, hw);
         let mut nvme_ok = nvme_session.is_some();
         cmos::write_stage(

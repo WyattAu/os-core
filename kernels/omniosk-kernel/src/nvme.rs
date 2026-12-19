@@ -427,6 +427,45 @@ pub fn scan_bus_for_class(bus: u32, depth: usize, want: u32) -> Option<(u32, u32
     None
 }
 
+/// Caps the NVMe's Max Read Request Size to 128 bytes (DevCtl.MRRS
+/// = 0): the NVMe's long DMA bursts share the root port with the
+/// I340, and the late feed window starves to 3-4 frames of 501 after
+/// the NVMe smoke (measured, twice). Shortening the bursts gives the
+/// I340's DMA requests interleave room — the instrument for the
+/// root-port arbitration tranche: the A/B window's late count is the
+/// judge. Must run while the NVMe is quiesced (no DMA in flight).
+pub fn mrrs_cap_128() {
+    let mut uart = Serial::new(RawPorts, COM1);
+    if let Some((b, d, f)) = scan_bus_for_class(0, 0, 0x0108) {
+        let mut p = cfg32_fn(b, d, f, 0x34) & 0xFF;
+        for _ in 0..16 {
+            if p == 0 {
+                break;
+            }
+            let cap = cfg32_fn(b, d, f, p);
+            if cap & 0xFF == 0x10 {
+                let devctl = p + 0x08;
+                let raw = cfg32_fn(b, d, f, devctl);
+                let mrrs = (raw >> 12) & 0x7;
+                if mrrs != 0 {
+                    cfg32_fn_wr(b, d, f, devctl, raw & 0xFFFF_8FFF);
+                    let after = (cfg32_fn(b, d, f, devctl) >> 12) & 0x7;
+                    uart.write_str("NVME: MRRS 0x");
+                    write_hex(&mut uart, mrrs);
+                    uart.write_str("->0x");
+                    write_hex(&mut uart, after);
+                    uart.write_str(" (128B cap)\n");
+                }
+                return;
+            }
+            p = (cap >> 8) & 0xFF;
+        }
+        uart.write_str("NVME: MRRS cap skipped (no PCIe cap)\n");
+    } else {
+        uart.write_str("NVME: MRRS cap skipped (device not found)\n");
+    }
+}
+
 pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     let mut uart = Serial::new(RawPorts, COM1);
 
