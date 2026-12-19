@@ -56,6 +56,26 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-19 — first packets received on the data-plane NIC (NIC
+  tranche, gate 2 closed)**: the unikernel's own RX ring on the I340
+  delivered 37 frames in a 4-second window on the M710q (`rx total=25h,
+  RDH cycling`, first frame: broadcast IPv4, 72 B, EOP, err=0), with
+  the legacy 16-byte descriptors from `omniosk::i340_desc` (the
+  host-tested format) working on silicon first pass. Four real
+  instrument rounds, each caught by the evidence ladder: (1) the RX
+  queue block is the igb-family `0x28xx` layout — the 8254x-era
+  `0x10xx` offsets aliased unrelated registers (RDH read garbage;
+  validated against igb's live register dump on the same port); (2)
+  `SRRCTL.BSIZEPACKET` is bits [6:0] in 1 KB units (datasheet 7.10.2)
+  — writing `0x40008000` put 1s in reserved bits and left the field 0;
+  (3) RCTL.EN is bit 1 — three cycles ran with RXEN=0 (RDH frozen)
+  before the bit was checked against igb's live RCTL; (4) the
+  "RXPBS=0" red herring: PBS at 0x1008 reads 0 on this chip while igb
+  receives fine — the knob is SRRCTL per queue, and IRPBS (0x2404, RO,
+  EEPROM) 0x0 = the documented 36 KB default. RXDCTL uses igb's proven
+  `0x02040808`. Next: the feed demo on real ingress (tranche 3) — the
+  sender aims at the I340, the decode pipeline consumes frames from
+  THIS ring.
 - **P2 exit criteria demonstrated**: the native smoke passes on the M710q
   (NVMe, NIC, timer, task, sleep, ring, persist, `cpus=4 aps=3`), the
   boot path is no-menu and self-healing.
