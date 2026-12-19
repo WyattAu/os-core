@@ -608,6 +608,8 @@ const REG_TXDCTL: u32 = 0x3828;
 const REG_SYSTIML: u32 = 0xB600;
 const REG_SYSTIMH: u32 = 0xB604;
 const REG_TIMINCA: u32 = 0xB608;
+const REG_SYSTIMR: u32 = 0xB6F8;
+const REG_TSAUXC: u32 = 0xB640;
 
 /// One-frame TX ring: one descriptor page (8 slots, TDLEN's 128-byte
 /// minimum granularity), one buffer page for the frame.
@@ -687,20 +689,24 @@ pub unsafe fn tx_send(probe: &Probe, ring: &mut TxRing, frame: &[u8]) -> bool {
     false
 }
 
-/// The 64-bit system time (SYSTIML/H, ns resolution): the 8 ns base
-/// clock increments it unconditionally (TIMINCA's Incvalue adds on
-/// top of the 8 ns base; 0 keeps the plain ns count). Datasheet
-/// 7.17.10-12.
+/// The 64-bit system time (SYSTIML/H, ns resolution — the 82580's
+/// SYSTIM always counts nanoseconds, igb). The pair LATCHES on a
+/// SYSTIMR read (the lowest register on the 82580), so SYSTIMR is
+/// read first per the igb read order. Datasheet 7.17.9-11.
 #[must_use]
 pub fn systim_read(bar0: u32) -> u64 {
+    let _ = csr32(bar0, REG_SYSTIMR);
     let lo = csr32(bar0, REG_SYSTIML) as u64;
     let hi = csr32(bar0, REG_SYSTIMH) as u64;
     (hi << 32) | lo
 }
 
-/// Normalizes the increment: TIMINCA = 0 (the plain 8 ns/cycle base,
-/// so SYSTIM counts nanoseconds).
+/// Starts the SYSTIM clock: TSAUXC bit 31 DISABLES the count at reset
+/// (igb: "enable the timer functions by clearing bit 31" — measured:
+/// SYSTIM static at 0 until this is cleared). TIMINCA stays 0 — the
+/// 82580's 8 ns base is fixed and the count is plain nanoseconds.
 pub fn systim_arm(bar0: u32) {
+    csr32_wr(bar0, REG_TSAUXC, csr32(bar0, REG_TSAUXC) & !0x8000_0000);
     csr32_wr(bar0, REG_TIMINCA, 0);
 }
 

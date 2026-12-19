@@ -772,11 +772,8 @@ writes N or N-1 (both nonzero for N ≥ 2, our ring is N = 8) — every
 kick is a VALUE change (a same-value write is a no-op on this silicon,
 measured) and both values arm at least N-1 descriptors. -/
 theorem i340_kick_values_nonzero (N : Nat) (hN : 2 ≤ N) :
-    (N : ℤ) ≠ 0 ∧ (N - 1 : ℕ) ≠ 0 := by
-  constructor
-  · exact Int.ne_of_gt (Int.ofNat_le_of_le (by omega))
-  · by_contra hz
-    omega
+    N ≠ 0 ∧ N - 1 ≠ 0 := by
+  constructor <;> omega
 
 /-- **The drained poll re-arms**: a pass that consumes nothing still
 leaves the ring in the armed state (the kick fires unconditionally in
