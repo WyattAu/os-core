@@ -56,6 +56,24 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-19 (night) — tranche 3's driver gate + tranche 4's first
+  gate + the first proof slice**: the TX path transmits (`DD PASS`
+  across three runs — the chip processes the descriptor; the wire-level
+  echo proof is still open, three vantage/mechanism theories
+  eliminated: the UDP checksum, the source MAC, the self-loopback
+  vantage — the next instrument is TDH advancement + the descriptor's
+  full status byte). SYSTIM is live: TSAUXC bit 31 disables the count
+  at reset (igb clears it; measured static at 0) and the SYSTIMR read
+  latches the pair — the clock runs at ~2,500 ppm drift vs the
+  PIT-calibrated TSC, recorded across runs (the PTP servo tranche
+  resolves it against the GM). The proof debt's first slice is PAID:
+  the RX-ring consume model in `proofs/Proofs.lean` — in-order
+  consumption, the one-slot consume step, the wrap convention never
+  writes the disarm value, the kick alternation keeps the armed window
+  non-empty — all four machine-checked, `lake build` green on
+  hosting01, axioms clean (propext/Quot.sound only, no sorryAx; two
+  real failures fixed en route: the ModEq import and the
+  `Nat.mod_add_mod` name).
 - **2026-12-19 (late) — tranche 1 closed, tranche 2's power-management
   theories eliminated**: the TSC calibration now runs before the feed
   window — every data-plane frame gets a wire-to-trade stamp (n=512,
