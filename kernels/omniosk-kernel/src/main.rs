@@ -4109,7 +4109,7 @@ extern "C" fn kernel_main() -> ! {
     // poller — with the beacon NIC uncabled they are pure I340.
     {
         use core::sync::atomic::Ordering;
-        let mut tag = [0u8; 96];
+        let mut tag = [0u8; 160];
         let mut i = 0usize;
         for c in b"OMNIOSK I340INGRESS: frames=" {
             tag[i] = *c;
