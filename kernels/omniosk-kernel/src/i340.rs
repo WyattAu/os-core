@@ -418,7 +418,8 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
     // set) — cycles 3-5 wrote bit 0 instead and RXEN stayed 0, which
     // is why RDH never moved: EN|SBP|UPE|MPE|BAM = 0x801E.
     csr32_wr(probe.bar0, REG_RXCTL, 0x0000_801E);
-    // RDT = "beyond the last armed": all RX_DESCS descriptors are armed.
+    // RDT = beyond the last armed descriptor; all RX_DESCS armed at
+    // arm time (the wrap convention lives in rdt_write).
     csr32_wr(probe.bar0, REG_RDT, RX_DESCS as u32);
 }
 
@@ -510,7 +511,7 @@ pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<us
         },
     );
     ring.tail = (ring.tail + 1) % RX_DESCS;
-    csr32_wr(bar0, REG_RDT, ring.tail as u32);
+    rdt_write(bar0, ring.tail);
     Some(len)
 }
 
@@ -523,7 +524,16 @@ pub unsafe fn rx_recv(bar0: u32, ring: &mut RxRing, out: &mut [u8]) -> Option<us
 /// # Safety
 /// BAR0 identity-mapped; the ring was armed by `rx_program`.
 pub unsafe fn rx_kick(bar0: u32, ring: &mut RxRing) {
-    csr32_wr(bar0, REG_RDT, ring.tail as u32);
+    rdt_write(bar0, ring.tail);
+}
+
+/// The RDT write with the wrap convention: the chip compares the RAW
+/// value, so tail 0 must be written as RX_DESCS ("armed through the
+/// last descriptor") — a literal 0 means NOTHING ARMED and freezes
+/// the fetch (measured: the feed window starved on it).
+fn rdt_write(bar0: u32, tail: usize) {
+    let v = if tail == 0 { RX_DESCS } else { tail };
+    csr32_wr(bar0, REG_RDT, v as u32);
 }
 
 /// The RX head index, for the run's post-window evidence line.

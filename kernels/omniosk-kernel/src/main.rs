@@ -4004,7 +4004,7 @@ extern "C" fn kernel_main() -> ! {
         wdt_diag(&mut ports, 0xB1);
         use core::sync::atomic::Ordering;
         let rx_f = RX_FEED.load(Ordering::Relaxed);
-        let mut tag = [0u8; 128];
+        let mut tag = [0u8; 192];
         let mut i = 0usize;
         for c in b"OMNIOSK RX: " {
             tag[i] = *c;
