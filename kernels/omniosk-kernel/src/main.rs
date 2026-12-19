@@ -3190,8 +3190,7 @@ extern "C" fn kernel_main() -> ! {
                     // Ring page + one buffer page per descriptor,
                     // zeroed: the chip reads the DD bits from these
                     // bytes, and virgin heap RAM is not clean.
-                    let mut ring_ptr: *mut omniosk::i340_desc::RxDescLegacy =
-                        core::ptr::null_mut();
+                    let mut ring_ptr: *mut u8 = core::ptr::null_mut();
                     let mut ring_phys = 0usize;
                     let mut bufs_phys = [0usize; i340::RX_DESCS];
                     let mut bufs_ptr = [core::ptr::null_mut::<u8>(); i340::RX_DESCS];
@@ -3206,7 +3205,7 @@ extern "C" fn kernel_main() -> ! {
                                 }
                                 if r == 0 {
                                     ring_phys = a;
-                                    ring_ptr = a as *mut omniosk::i340_desc::RxDescLegacy;
+                                    ring_ptr = a as *mut u8;
                                 } else {
                                     let bi = r - 1;
                                     bufs_phys[bi] = a;
@@ -3273,6 +3272,14 @@ extern "C" fn kernel_main() -> ! {
                                 crate::write_hex32(&mut uart, total as u32);
                                 uart.write_str(" rdh=");
                                 crate::write_hex32(&mut uart, last_rdh);
+                                uart.write_str(" hdr16=");
+                                for chunk in pr.first_hdr.chunks(4) {
+                                    let mut v = 0u32;
+                                    for (k, b) in chunk.iter().enumerate() {
+                                        v |= u32::from(*b) << (k * 8);
+                                    }
+                                    crate::write_hex32(&mut uart, v);
+                                }
                                 uart.write_str("\n");
                                 break;
                             }

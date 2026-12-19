@@ -116,6 +116,52 @@ pub mod tx_command {
 }
 
 /// The TX descriptor's status byte bits (written back by hardware).
+/// The advanced RX descriptor (DEXT=1, the 82580's PSRTYPE.DESCTYPE
+/// = 001b): 16 bytes reused between the READ half (the host writes
+/// the buffer addresses) and the WRITEBACK half (the hardware writes
+/// the info/status/length). The byte-level helpers are host-testable
+/// and mirror the igb driver's `e1000_adv_rx_desc` layout.
+pub mod rx_desc_adv {
+    /// Writes the READ half: the packet buffer address (8 B, LE) and
+    /// the header buffer address (8 B, LE — 0 for the one-buffer
+    /// mode, where the whole frame lands in the packet buffer).
+    pub fn set_read(buf: &mut [u8; 16], pkt_addr: u64, hdr_addr: u64) {
+        buf[0..8].copy_from_slice(&pkt_addr.to_le_bytes());
+        buf[8..16].copy_from_slice(&hdr_addr.to_le_bytes());
+    }
+
+    /// The writeback status half-word (bytes 8..10, LE).
+    pub fn wb_status(buf: &[u8; 16]) -> u16 {
+        u16::from_le_bytes([buf[8], buf[9]])
+    }
+
+    /// The writeback packet length (bytes 12..14, LE).
+    pub fn wb_length(buf: &[u8; 16]) -> u16 {
+        u16::from_le_bytes([buf[12], buf[13]])
+    }
+}
+
+/// The advanced RX writeback status half-word bits (the igb
+/// `E1000_RXD_STAT_*` family).
+pub mod rx_adv_status {
+    /// The descriptor is done (the hardware wrote the writeback).
+    pub const DD: u16 = 1 << 0;
+    /// The last descriptor for this packet.
+    pub const EOP: u16 = 1 << 1;
+    /// The checksum indications should be ignored.
+    pub const IXSM: u16 = 1 << 2;
+    /// The VLAN packet (matched VET).
+    pub const VP: u16 = 1 << 3;
+    /// The UDP checksum performed.
+    pub const UDPCS: u16 = 1 << 4;
+    /// The TCP checksum performed.
+    pub const TCPCS: u16 = 1 << 5;
+    /// The IPv4 checksum performed.
+    pub const IPCS: u16 = 1 << 6;
+    /// The packet passed the exact filter.
+    pub const PIF: u16 = 1 << 7;
+}
+
 pub mod tx_status {
     /// The descriptor is done (the hardware released the buffer).
     pub const DD: u8 = 1 << 0;
@@ -123,4 +169,68 @@ pub mod tx_status {
     pub const EC: u8 = 1 << 1;
     /// The late-collision indicator.
     pub const LC: u8 = 1 << 2;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rx_adv_status;
+    use super::rx_desc_adv;
+
+    /// The READ half: the packet address rides bytes 0..8 LE, the
+    /// header address (0 = the one-buffer mode) bytes 8..16.
+    #[test]
+    fn adv_read_write_roundtrip() {
+        let mut d = [0u8; 16];
+        let a: u64 = 0x1234_5678_9ABC_DEF0;
+        rx_desc_adv::set_read(&mut d, a, 0);
+        assert_eq!(&d[0..8], &a.to_le_bytes());
+        assert_eq!(&d[8..16], &[0u8; 8]);
+    }
+
+    /// The writeback: DD and EOP extract from the status half-word's
+    /// low bits; the length rides bytes 12..14 LE.
+    #[test]
+    fn adv_writeback_parse() {
+        let mut d = [0u8; 16];
+        // status = DD | EOP (0x3), length = 0x0192 (402).
+        d[8] = 0x03;
+        d[9] = 0x00;
+        d[12] = 0x92;
+        d[13] = 0x01;
+        let st = rx_desc_adv::wb_status(&d);
+        assert_eq!(st & rx_adv_status::DD, rx_adv_status::DD);
+        assert_eq!(st & rx_adv_status::EOP, rx_adv_status::EOP);
+        assert_eq!(st & rx_adv_status::PIF, 0);
+        assert_eq!(rx_desc_adv::wb_length(&d), 402);
+    }
+
+    /// The DD bit alone: a not-yet-complete descriptor reads clean.
+    #[test]
+    fn adv_writeback_pending() {
+        let d = [0u8; 16];
+        assert_eq!(rx_desc_adv::wb_status(&d) & rx_adv_status::DD, 0);
+        assert_eq!(rx_desc_adv::wb_length(&d), 0);
+    }
+
+    /// The writeback overwrites the READ half: the host's buffer
+    /// address bytes are replaced by the hardware's fields — the
+    /// parse must always read the WRITEBACK offsets, never the
+    /// legacy descriptor's offsets (the status lives at byte 8, not
+    /// byte 11; the length at 12, not 0).
+    #[test]
+    fn adv_writeback_is_not_legacy_layout() {
+        let mut d = [0u8; 16];
+        // The hardware wrote: pkt_info=0xFFFF, status=DD|EOP at 8..10,
+        // length 0x0192 at 12..14 — bytes 0..8 carry the hw fields.
+        d[8] = 0x03;
+        d[12] = 0x92;
+        d[13] = 0x01;
+        // The LEGACY parse would read the length from bytes 0..2
+        // (= 0) — proving the layouts differ and the advanced parse
+        // reads the right offsets.
+        let legacy_len = u16::from_le_bytes([d[0], d[1]]);
+        let adv_len = rx_desc_adv::wb_length(&d);
+        assert_eq!(legacy_len, 0);
+        assert_eq!(adv_len, 402);
+    }
 }
