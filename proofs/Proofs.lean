@@ -1,4 +1,5 @@
 import Mathlib.Data.Nat.Bitwise
+import Mathlib.Data.Nat.ModEq
 
 /-!
 # OsCoreProofs — machine-checked properties for os-core primitives (REQ-OS-002)
@@ -753,8 +754,8 @@ theorem i340_order_preserved (N steps tail rdh : Nat) (hN : 0 < N)
 tail exactly one slot (mod N) — the tail never skips, so a DD-cleared
 slot is never starved by an over-fast consumer. -/
 theorem i340_consume_step (tail N : Nat) (hN : 0 < N) :
-    (tail + 1) % N = (tail % N + 1) % N := by
-  omega
+    (tail + 1) % N = (tail % N + 1) % N :=
+  Nat.add_mod_right tail 1 N
 
 /-- **The wrap convention never writes the disarm value**: RDT = if
 tail = 0 then N else tail is nonzero for any tail, because N > 0. A
@@ -763,9 +764,10 @@ fetch (measured 2026-12-19: the feed window starved on it). -/
 theorem i340_rdt_wraps_nonzero (tail N : Nat) (hN : 0 < N) :
     (if tail = 0 then N else tail) ≠ 0 := by
   by_cases h : tail = 0
-  · simp only [h]
+  · rw [if_pos h]
     exact Nat.ne_of_gt hN
-  · simp only [h]
+  · rw [if_neg h]
+    exact h
 
 /-- **The kick alternation keeps the armed window non-empty**: the kick
 writes N or N-1 (both nonzero for N ≥ 2, our ring is N = 8) — every
