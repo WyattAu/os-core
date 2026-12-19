@@ -56,6 +56,29 @@ Measured against the plan, not from memory:
   rings + first packet Rx (the formats + 9 tests are in
   `crates/omniosk/src/i340_desc.rs`), then the feed demo on real
   ingress through the I340.
+- **2026-12-20 — the tranche-2 starvation theory RETIRED (contaminated
+  by the switch's broadcast storm control)**: hours of continuous
+  100 fps broadcast tripped the switch's storm control — fn3 received
+  ZERO frames of any kind (including LAN chatter; verified by an
+  AF_PACKET sniffer under CachyOS), the operator's own broadcasts
+  stopped looping back, and the lockout persisted minutes after
+  sending stopped. This contaminates the earlier A/B results: the
+  "late=3 of 501" was the suppression leak-rate, NOT root-port
+  arbitration — the DMA starvation theory is unproven and likely
+  false. The MRRS cap instrument landed (DevCtl.MRRS forced 512B→128B
+  before the NVMe smoke, verified on the wire run) but its verdict
+  needs a clean wire. The sender-pattern fix, designed: the unikernel
+  TXs an IGMPv2 membership join for the multicast feed group at boot
+  (dst MAC 01:00:5e:0a:0a:0a, the IGMP type 0x16 — the TX path
+  exists) and refreshes it periodically; the switch's snooper then
+  registers fn3 as the group's receiver and the multicast feed flows
+  UNCONDITIONALLY — immune to broadcast suppression. The multicast
+  sender mode is landed in `scripts/hardware/feed_send.py`
+  (`feed_send.py mcast <s> <hz>`; verified sending 1999 frames — the
+  delivery needs the join). The burst-pattern test (10 s on / 10 s
+  off) flowed at full rate through two bursts before the lockout
+  re-tripped. Wire test instrument: the board-side AF_PACKET sniffer
+  (passwordless sudo on CachyOS) beats any operator-side capture.
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception
