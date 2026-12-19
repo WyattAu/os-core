@@ -414,9 +414,13 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
     csr32_wr(probe.bar0, REG_RDBAL, ring.ring_phys as u32);
     csr32_wr(probe.bar0, REG_RDBAH, 0);
     csr32_wr(probe.bar0, REG_RDLEN, (RX_DESCS * 16) as u32);
-    // igb's proven value on this silicon: QUEUE_ENABLE, P=8, H=8, W=4
-    // (64-byte cache-line granularity, GRAN=0).
-    csr32_wr(probe.bar0, REG_RXDCTL, 0x0204_0808);
+    // Low-latency RXDCTL for an 8-descriptor ring: GRAN=1 (thresholds
+    // in DESCRIPTORS — the igb value's cache-line units are
+    // unsatisfiable at this ring size), P=1/H=1 (fetch immediately),
+    // W=0 (write the descriptor status back IMMEDIATELY — the batched
+    // write-back held DD hostage and the poller saw 3 of 7 frames,
+    // measured). ENABLE=bit25.
+    csr32_wr(probe.bar0, REG_RXDCTL, 0x0301_0100);
     // Accept everything, RX ENABLED. RCTL.EN is bit 1 on this family
     // (Linux E1000_RCTL_EN=0x2; igb's live RCTL on this board has it
     // set) — cycles 3-5 wrote bit 0 instead and RXEN stayed 0, which
