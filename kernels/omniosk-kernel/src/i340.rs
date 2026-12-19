@@ -654,9 +654,14 @@ pub fn tdh_read(bar0: u32) -> u32 {
 /// Arms ALL-PACKET reception timestamps: TSYNCRXCTL.EN (bit 4) +
 /// Type = 100b (bits 3:1 — time stamp all packets, datasheet 7.17.1).
 /// RXSTMPL/H then latch the SYSTIM-domain reception time of the most
-/// recent frame.
+/// recent frame. ALSO clears TSAUXC bit 31: the SYSTIM clock is
+/// disabled at reset and the stamps count nothing without it (the
+/// first run's wirelat never printed — s_open == s_close == 0,
+/// measured).
 pub fn rxstamp_arm(bar0: u32) {
     csr32_wr(bar0, REG_TSYNCRXCTL, 0x0000_0018);
+    csr32_wr(bar0, REG_TSAUXC, csr32(bar0, REG_TSAUXC) & !0x8000_0000);
+    csr32_wr(bar0, REG_TIMINCA, 0);
 }
 
 /// The latched reception timestamp of the most recent frame (ns,
