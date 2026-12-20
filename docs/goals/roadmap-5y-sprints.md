@@ -160,7 +160,22 @@ Measured against the plan, not from memory:
   suppression-immune fallback: the kernel's demux matches the UDP dst
   port regardless of the dst IP.
 
-  **The autonomous recovery script's final disposition (2026-12-20
+  **2026-12-20 (night II) — the loopback feed demo: built, and the
+  silicon unknowns named**: the self-contained loop (RCTL.LBM = MAC
+  loopback, the in-kernel SBE frame builder, TX → internal RX →
+  decode) ran its first cycle and returned sent=0/recvd=0 in both
+  windows: the TX descriptor completions never fire in loopback mode
+  (the DD write-back semantics differ — the RXSTMPL latch fallback
+  stands for the latency), and the loopback loop itself never engaged
+  (the RCTL.LBM field's exact 82580 semantics need the datasheet-grade
+  verification: the e1000 driver's 0x40 value may not map to the
+  82580's field encoding, and the loopback may require the PHY-side
+  config or the pre-enable sequencing beyond the RX-disabled set).
+  THE LOOPBACK IS THE RIGHT INSTRUMENT (it bypasses the switch's
+  storm control entirely — the lockout-immune feed path) but it needs
+  the datasheet session before the next cycle. The revert state: the
+  legacy RX (the proven config), the loopback demo code retained (the
+  investigation's subject), the RXSTMPL fallback for the latency.
   02:13): the lockout persisted 2.2 HOURS of verified true LAN
   silence — far beyond the ~30-minute recovery observed once. The
   switch's lockout class is longer than modeled, and the script's
