@@ -159,6 +159,17 @@ Measured against the plan, not from memory:
   pre-populated by CachyOS, the run using the stale MAC) is the
   suppression-immune fallback: the kernel's demux matches the UDP dst
   port regardless of the dst IP.
+
+  **The autonomous recovery script's final disposition (2026-12-20
+  02:13): the lockout persisted 2.2 HOURS of verified true LAN
+  silence — far beyond the ~30-minute recovery observed once. The
+  switch's lockout class is longer than modeled, and the script's
+  manual-investigation branch is now the path: the router's storm-
+  control/snooping configuration (the ASUS management interface, the
+  user's credentials) or the managed-switch acquisition (ADR-0038).
+  ALL wire-dependent tranches are BLOCKED until the fn3 chatter
+  verifies non-zero. The kernel-side tranches (B2's prerequisites,
+  C1 MSI-X, the tick-store integration) proceed regardless.**
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception
