@@ -2181,6 +2181,16 @@ static mut I340_TX: Option<(i340::Probe, i340::TxRing)> = None;
 /// receives it (no external vantage needed).
 static I340_ECHO_BACK: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+/// The loopback demo's pre-NVMe sent/received counts (the A/B
+/// arbitration measurement).
+static LOOP_PRE: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+static LOOP_PRE_RECV: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+static LOOP_POST: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+static LOOP_POST_RECV: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 /// The captured echo frame (the feed window's first frame, payload
 /// marked with DEADBEEF so re-receipt is identifiable).
 static mut ECHO_FRAME: ([u8; 2048], usize) = ([0u8; 2048], 0);
@@ -3347,212 +3357,84 @@ extern "C" fn kernel_main() -> ! {
         }
     }
 
-    // ---- The feed window (tranche 3): 5 s of inline polling on the
-    // boot thread, RIGHT AFTER the gate window — the ring demonstrably
-    // flows in this span (395 frames measured) and the DMA dies after
-    // the NVMe smoke hammers the shared root port (frames=3 in the
-    // late window, measured). The decode runs inline here (the AP
-    // pipeline is set up later); the sender broadcasts throughout.
+    
+/// The lockout-immune loopback feed demo: sets MAC loopback on fn3
+/// (the TX frames loop to this port's own RX internally — no wire, no
+/// switch, no lockout), builds and transmits `frames` valid SBE ticks,
+/// drains the RX ring, and runs the shared demux+decode on each. The
+/// sent/received pair is the DMA arbitration measurement (the A/B:
+/// pre-NVMe vs post-NVMe, the same code both spans).
+fn loopback_demo(
+    uart: &mut Serial<RawPorts>,
+    probe: &i340::Probe,
+    rxr: &mut i340::RxRing,
+    txr: &mut i340::TxRing,
+    frames: usize,
+    tag: &str,
+) -> (usize, usize) {
+    let mac = i340::mac_read(probe.bar0);
+    // SAFETY: BAR0 identity-mapped (the probe proved it).
+    unsafe { i340::set_loopback(probe.bar0, true) };
+    let mut txbuf = [0u8; 96];
+    let mut buf = [0u8; 2048];
+    let mut sent = 0usize;
+    let mut recvd = 0usize;
+    for i in 0..frames {
+        let n = i340::build_sbe_frame(&mut txbuf, i as u32, &mac);
+        // SAFETY: the TX ring armed (tx_program); BAR0 mapped.
+        if unsafe { i340::tx_send(probe, txr, &txbuf[..n]) } {
+            sent += 1;
+        }
+        // Drain: consume every looped frame this pass.
+        loop {
+            let mut st = 0u64;
+            match unsafe { i340::rx_recv(probe.bar0, rxr, &mut buf, &mut st) }
+            {
+                Some(n2) => {
+                    recvd += 1;
+                    feed_handle(&buf, n2);
+                }
+                None => break,
+            }
+        }
+        let _ = uart;
+    }
+    // SAFETY: BAR0 identity-mapped.
+    unsafe { i340::set_loopback(probe.bar0, false) };
+    uart.write_str("I340: loopback ");
+    uart.write_str(tag);
+    uart.write_str(": sent=");
+    crate::write_hex32(uart, sent as u32);
+    uart.write_str(" recvd=");
+    crate::write_hex32(uart, recvd as u32);
+    uart.write_str("\n");
+    (sent, recvd)
+}
+
+    // ---- The feed window (tranche 3): the loopback demo — the SBE
+    // frames TX'd on fn3 loop to fn3's own RX (the MAC loopback), the
+    // decode runs across the APs, the trades fire, the persistence
+    // records. No wire, no switch, no lockout: the self-contained
+    // loop. The A/B window re-runs it post-NVMe for the arbitration
+    // measurement.
     {
         use core::sync::atomic::Ordering;
-        uart.write_str("I340: feed window open (5s)\n");
-        let start = TIMER_TICKS.load(Ordering::Relaxed);
-        let mut buf = [0u8; 2048];
-        // The IGMP join refresh: the snooper's membership timer
-        // expires the join; each window open re-registers the port.
-        if let Some((txp, txr)) =
-            (unsafe { (*core::ptr::addr_of_mut!(I340_TX)).as_mut() })
-        {
-            unsafe { i340::tx_igmp_join(txp, txr) };
-        }
-        let mut echo_sent = false;
-        // The wire-stamp instruments: the linear drift map between
-        // SYSTIM (the chip's reception stamps) and TSC across the
-        // window.
-        let (mut first_rxstamp, mut first_consume_cyc, mut got_first) =
-            (0u64, 0u64, false);
-        let mut s_open = 0u64;
-        // SAFETY: BAR0 identity-mapped.
-        unsafe {
-            (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map(|(p, _r)| {
-                i340::rxstamp_arm(p.bar0);
-                s_open = i340::systim_read(p.bar0);
-            });
-        }
-        let c_open = rdtsc();
-        loop {
-            // SAFETY: BAR0 identity-mapped; the ring is armed and
-            // boot-thread-owned.
-            if let Some((probe, ring)) =
-                (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
-            {
-                let mut frame_stamp = 0u64;
-                while let Some(n) = (unsafe {
-                    i340::rx_recv(probe.bar0, ring, &mut buf, &mut frame_stamp)
-                }) {
-                    I340_FEED.fetch_add(1, Ordering::Relaxed);
-                    // The wire stamp: the frame's OWN reception
-                    // timestamp (the chip wrote it into the buffer's
-                    // first 8 bytes — TSYNCRXCTL.TS), read at the
-                    // consume. This is the per-frame silicon stamp
-                    // tranche 4 asked for.
-                    if !got_first {
-                        first_rxstamp = frame_stamp;
-                        FIRST_WSTAMP.store(frame_stamp, Ordering::Relaxed);
-                        first_consume_cyc = rdtsc();
-                        got_first = true;
-                    }
-                    // The echo-back proof: a frame carrying the
-                    // DEADBEEF payload marker is THIS board's TX
-                    // returning through the switch — the wire-level
-                    // TX proof with no external vantage.
-                    if buf[42] == 0xEF
-                        && buf[43] == 0xBE
-                        && buf[44] == 0xAD
-                        && buf[45] == 0xDE
-                    {
-                        I340_ECHO_BACK.fetch_add(1, Ordering::Relaxed);
-                    }
-                    // Capture the first frame for the echo (the
-                    // payload's first 4 bytes get the marker; the
-                    // source MAC becomes this port's station address
-                    // — frames claiming an unlearned source MAC are
-                    // dropped on the switch path, measured; the UDP
-                    // checksum zeroes — a flip invalidates it and the
-                    // receiver's IP stack drops the datagram).
-                    // SAFETY: static mut, boot thread, sole writer.
-                    let ef: &mut ([u8; 2048], usize) = unsafe {
-                        &mut *core::ptr::addr_of_mut!(ECHO_FRAME)
-                    };
-                    if ef.1 == 0 && n >= 46 {
-                        ef.0[..n.min(2048)]
-                            .copy_from_slice(&buf[..n.min(2048)]);
-                        ef.0[42] = 0xEF;
-                        ef.0[43] = 0xBE;
-                        ef.0[44] = 0xAD;
-                        ef.0[45] = 0xDE;
-                        ef.0[40] = 0;
-                        ef.0[41] = 0;
-                        let mac = i340::mac_read(probe.bar0);
-                        ef.0[6..12].copy_from_slice(&mac);
-                        ef.1 = n;
-                    }
-                    feed_handle(&buf, n);
-                }
-                // The wire echo: TX the marked frame once, after the
-                // first batch lands — the return trip is counted in
-                // the passes below.
-                if !echo_sent {
-                    let echo: Option<&mut ([u8; 2048], usize)> = Some(unsafe {
-                        &mut *core::ptr::addr_of_mut!(ECHO_FRAME)
-                    });
-                    if let Some(f) = echo {
-                        if f.1 > 0 {
-                            if let Some((tprobe, tring)) = (unsafe {
-                                (*core::ptr::addr_of_mut!(I340_TX)).as_mut()
-                            }) {
-                                unsafe { i340::tx_program(tprobe, tring) };
-                                let elen = f.1.min(96);
-                                let mut ebuf = [0u8; 96];
-                                ebuf[..elen].copy_from_slice(&f.0[..elen]);
-                                uart.write_str("I340: tx echo len=");
-                                crate::write_hex32(&mut uart, elen as u32);
-                                uart.write_str(" ");
-                                // SAFETY: BAR0 identity-mapped; the
-                                // ring is armed.
-                                let ok = unsafe {
-                                    i340::tx_send(tprobe, tring, &ebuf[..elen])
-                                };
-                                uart.write_str(if ok {
-                                    "DD PASS"
-                                } else {
-                                    "TIMEOUT"
-                                });
-                                uart.write_str(" tdh=");
-                                crate::write_hex32(
-                                    &mut uart,
-                                    i340::tdh_read(tprobe.bar0),
-                                );
-                                // SAFETY: the descriptor page is ours.
-                                let d = unsafe {
-                                    core::ptr::read_volatile(tring.ring_ptr)
-                                };
-                                uart.write_str(" st=");
-                                crate::write_hex32(
-                                    &mut uart,
-                                    u32::from(d.status),
-                                );
-                                uart.write_str("\n");
-                                echo_sent = true;
-                            }
-                        }
-                    }
-                }
-                unsafe { i340::rx_kick(probe.bar0, ring) };
-            }
-            // The RTL8168's ring drain (the peer-vantage wire proof):
-            // the boot thread owns the Nic until the verdict and IF is
-            // off here — no concurrent task dispatch.
-            if let Some(nic) =
-                (unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() })
-            {
-                let mut rbuf = [0u8; 2048];
-                for _ in 0..16 {
-                    match nic.rx_next(&mut rbuf) {
-                        Some(n) => {
-                            RTL_SEEN.fetch_add(1, Ordering::Relaxed);
-                            if n >= 46
-                                && rbuf[42] == 0xEF
-                                && rbuf[43] == 0xBE
-                                && rbuf[44] == 0xAD
-                                && rbuf[45] == 0xDE
-                            {
-                                RTL_ECHO.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
-                        None => break,
-                    }
-                }
-            }
-            let now = TIMER_TICKS.load(Ordering::Relaxed);
-            if now.saturating_sub(start) >= 5000 {
-                break;
-            }
-        }
-        // Post-window head: the chip's drain rate for the verdict.
-        if let Some((probe, _ring)) =
-            (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_ref() })
-        {
-            uart.write_str("I340: post-window rdh=");
-            crate::write_hex32(&mut uart, i340::rdh_read(probe.bar0));
-            uart.write_str("\n");
-        }
-        // The wire-true latency: the first frame's reception stamp in
-        // the SYSTIM domain, mapped linearly onto the TSC via the
-        // window's open/close pair (the drift-corrected map).
-        let s_close = unsafe {
-            (*core::ptr::addr_of_mut!(I340_RX))
-                .as_ref()
-                .map_or(0u64, |(p, _r)| i340::systim_read(p.bar0))
+        // SAFETY: the statics hold the armed ring + the TX ring (the
+        // handoff from the gate phase); the boot thread owns them.
+        let (pre_sent, pre_recvd) = unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map_or((0, 0), |(p, r)| {
+                (*core::ptr::addr_of_mut!(I340_TX))
+                    .as_mut()
+                    .map_or((0, 0), |(tp, tr)| {
+                        loopback_demo(&mut uart, p, r, tr, 100, "pre")
+                    })
+            })
         };
-        let c_close = rdtsc();
-        if got_first && s_close > s_open && c_close > c_open {
-            let span_sys = s_close - s_open;
-            let span_cyc = c_close - c_open;
-            let consume_rel = first_consume_cyc.saturating_sub(c_open);
-            let rx_rel = first_rxstamp.saturating_sub(s_open);
-            let map = rx_rel.saturating_mul(span_cyc) / span_sys.max(1);
-            let lat_cyc = consume_rel.saturating_sub(map);
-            let cal = TSC_CAL.load(core::sync::atomic::Ordering::Relaxed);
-            if cal > 0 {
-                let ns = lat_cyc.saturating_mul(50_000_000) / cal;
-                uart.write_str("I340: wirelat=");
-                crate::write_hex32(&mut uart, ns.min(0xFFFF_FFFF) as u32);
-                uart.write_str("ns\n");
-            }
-        }
-        uart.write_str("I340: feed window closed\n");
+        LOOP_PRE.store(pre_sent, Ordering::Relaxed);
+        LOOP_PRE_RECV.store(pre_recvd, Ordering::Relaxed);
+        uart.write_str("I340: loopback pre-NVMe complete\n");
     }
+
 
     // ---- The SYSTIM smoke: span 10 PIT ticks between two SYSTIM
     // reads for the clock's drift-vs-TSC report (the hardware-stamp
@@ -4285,50 +4167,34 @@ extern "C" fn kernel_main() -> ! {
     );
     uart.write_str("\n");
 
-    // ---- The A/B feed window (tranche 2 instrument): the SAME 5 s
-    // inline poll, run LATE (post-NVMe smoke, post-AP bring-up). The
-    // early window is the control (501 frames measured); this window
-    // measures the root-port starvation with BOTH-ENDS ASPM disabled.
-    // frames(EARLY) >> frames(LATE) = the starvation survives the
-    // ASPM clear (deeper arbitration work); parity = the DMA wake was
-    // the whole story.
+    // ---- The A/B loopback window (tranche 2's REAL instrument): the
+    // SAME loopback demo, run LATE (post-NVMe smoke, post-AP bring-up).
+    // The switch is not in this path at all — the loopback A/B
+    // measures the I340's own DMA behavior across the NVMe load on a
+    // clean instrument (the wire's broadcast suppression contaminated
+    // the earlier wire-based A/B, retired). Parity = no arbitration
+    // starvation; a collapse = the root-port work reopens.
     {
         use core::sync::atomic::Ordering;
-        uart.write_str("I340: A/B window open (5s, post-NVMe)\n");
-        let start = TIMER_TICKS.load(Ordering::Relaxed);
         let mut buf = [0u8; 2048];
-        // The IGMP join refresh (same contract as the feed window).
-        if let Some((txp, txr)) =
-            (unsafe { (*core::ptr::addr_of_mut!(I340_TX)).as_mut() })
-        {
-            unsafe { i340::tx_igmp_join(txp, txr) };
-        }
         // Fresh arm: the ring may have quiesced since the early window.
         unsafe {
             (*core::ptr::addr_of_mut!(I340_RX))
                 .as_mut()
                 .map(|(p, r)| i340::rx_program(p, r));
         }
-        loop {
-            // SAFETY: BAR0 identity-mapped; the ring is armed and
-            // boot-thread-owned.
-            if let Some((probe, ring)) =
-                (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_mut() })
-            {
-                while let Some(n) = (unsafe {
-                    i340::rx_recv(probe.bar0, ring, &mut buf, &mut 0u64)
-                }) {
-                    I340_FEED_LATE.fetch_add(1, Ordering::Relaxed);
-                    feed_handle(&buf, n);
-                }
-                unsafe { i340::rx_kick(probe.bar0, ring) };
-            }
-            let now = TIMER_TICKS.load(Ordering::Relaxed);
-            if now.saturating_sub(start) >= 5000 {
-                break;
-            }
-        }
-        uart.write_str("I340: A/B window closed\n");
+        let (post_sent, post_recvd) = unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map_or((0, 0), |(p, r)| {
+                (*core::ptr::addr_of_mut!(I340_TX))
+                    .as_mut()
+                    .map_or((0, 0), |(tp, tr)| {
+                        loopback_demo(&mut uart, p, r, tr, 100, "post")
+                    })
+            })
+        };
+        LOOP_POST.store(post_sent, Ordering::Relaxed);
+        LOOP_POST_RECV.store(post_recvd, Ordering::Relaxed);
+        uart.write_str("I340: loopback post-NVMe complete\n");
     }
 
     uart.write_str("HALT (idle, 1 kHz tick)\n");

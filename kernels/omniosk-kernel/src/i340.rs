@@ -777,6 +777,96 @@ pub unsafe fn tx_igmp_join(probe: &Probe, ring: &mut TxRing) {
     tx_send(probe, ring, &f[..54]);
 }
 
+/// Builds one valid SBE tick frame (the omni-md schema: block length
+/// 32, template 1, schema 1, version 0; the body: instrument, flags,
+/// bid, ask, ts — the exact layout `feed_send.py` sends and
+/// `omni-md::frame_to_tick` decodes) inside an Ethernet/IPv4/UDP
+/// frame: broadcast dst, `src_mac` as the source, UDP 9990→9990, the
+/// UDP checksum zero (the "no checksum" per the UDP spec; the demux
+/// matches the dst port only). Returns the frame length (82).
+pub fn build_sbe_frame(buf: &mut [u8], seq: u32, src_mac: &[u8; 6]) -> usize {
+    const FRAME: usize = 14 + 20 + 8 + 40;
+    for b in buf.iter_mut().take(FRAME) {
+        *b = 0;
+    }
+    // Ethernet: the broadcast dst, our source, IPv4.
+    for b in buf[0..6].iter_mut() {
+        *b = 0xFF;
+    }
+    buf[6..12].copy_from_slice(src_mac);
+    buf[12] = 0x08;
+    buf[13] = 0x00;
+    // IP (20 B): v4/IHL5, total length 68, TTL 64, protocol 17 (UDP).
+    buf[14] = 0x45;
+    buf[16] = 0x00;
+    buf[17] = 68;
+    buf[22] = 64;
+    buf[23] = 17;
+    // The dst IP: the limited broadcast (255.255.255.255).
+    buf[30] = 255;
+    buf[31] = 255;
+    buf[32] = 255;
+    buf[33] = 255;
+    // The IP header checksum over bytes 14..34.
+    let mut sum = 0u32;
+    let mut i = 14;
+    while i < 34 {
+        sum += u32::from((u16::from(buf[i]) << 8) | u16::from(buf[i + 1]));
+        i += 2;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    let c = !(sum as u16);
+    buf[24] = (c >> 8) as u8;
+    buf[25] = (c & 0xFF) as u8;
+    // UDP (8 B): src 9990, dst 9990, length 48, checksum 0.
+    buf[34] = (9990 >> 8) as u8;
+    buf[35] = (9990 & 0xFF) as u8;
+    buf[36] = (9990 >> 8) as u8;
+    buf[37] = (9990 & 0xFF) as u8;
+    buf[38] = 0;
+    buf[39] = 48;
+    // SBE body (40 B at offset 42): block length 32, template 1,
+    // schema 1, version 0; instrument, flags, bid, ask, ts.
+    let body = 42;
+    buf[body] = 0;
+    buf[body + 1] = 32;
+    buf[body + 2] = 1; // template id: tick
+    buf[body + 3] = 1; // schema id
+    buf[body + 4] = 0; // version
+    buf[body + 5] = 0;
+    let instr = seq.to_be_bytes();
+    buf[body + 8..body + 12].copy_from_slice(&instr);
+    buf[body + 12..body + 16].copy_from_slice(&1u32.to_be_bytes()); // flags
+    let bid = 4295032500u64 + u64::from(seq);
+    buf[body + 16..body + 24].copy_from_slice(&bid.to_be_bytes());
+    let ask = 4295033000u64 + u64::from(seq);
+    buf[body + 24..body + 32].copy_from_slice(&ask.to_be_bytes());
+    FRAME
+}
+
+/// The RCTL loopback field (bits 6:7): 01 = MAC loopback — frames
+/// transmitted on this port loop to its own receive path internally,
+/// without touching the PCIe wire, the switch, or the link partner.
+/// The lockout-immune feed path (the switch's broadcast storm control
+/// suppressed every wire-delivery class for hours, measured).
+pub const RCTL_LBM_MAC: u32 = 0x40;
+
+pub fn set_loopback(bar0: u32, on: bool) {
+    let rctl = csr32(bar0, REG_RXCTL);
+    let cleared = rctl & !0xC0;
+    csr32_wr(
+        bar0,
+        REG_RXCTL,
+        if on {
+            cleared | RCTL_LBM_MAC
+        } else {
+            cleared
+        },
+    );
+}
+
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
 /// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
 /// completion rides the RS command bit (the per-descriptor status
