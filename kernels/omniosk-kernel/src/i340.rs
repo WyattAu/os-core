@@ -914,6 +914,25 @@ pub unsafe fn mdio_write(bar0: u32, phy: u32, reg: u32, data: u16) -> bool {
     false
 }
 
+/// The MDIO scan instrument: the PHY ID registers (2/3 — the OUI and
+/// the model) for the addresses 1-4, printed on the serial. Names the
+/// responding PHYs and fn3's address before any loopback write.
+pub unsafe fn phy_scan_print(uart: &mut crate::Serial<crate::RawPorts>,
+                             bar0: u32) {
+    uart.write_str("I340: PHY scan:");
+    for phy in 1..=4u32 {
+        let id1 = mdio_read(bar0, phy, 2).unwrap_or(0xFFFF);
+        let id2 = mdio_read(bar0, phy, 3).unwrap_or(0xFFFF);
+        uart.write_str(" a");
+        crate::write_hex32(uart, phy);
+        uart.write_str("=");
+        crate::write_hex32(uart, (u32::from(id1) << 16) | u32::from(id2));
+        let _ = id1;
+        let _ = id2;
+    }
+    uart.write_str("\n");
+}
+
 /// Sets or clears the PHY's loopback bit (the control register 0,
 /// bit 14 — the IEEE 802.3 loopback). fn3's internal PHY: the
 /// datasheet's recommended loopback for the internal-PHY parts.

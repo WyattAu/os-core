@@ -3436,6 +3436,13 @@ fn loopback_demo(
         LOOP_PRE.store(pre_sent, Ordering::Relaxed);
         LOOP_PRE_RECV.store(pre_recvd, Ordering::Relaxed);
         uart.write_str("I340: loopback pre-NVMe complete\n");
+        // The PHY scan: the responding addresses and their IDs — the
+        // MDIO's liveness instrument (fn3's PHY address named).
+        unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX)).as_ref().map(|(p, _r)| {
+                i340::phy_scan_print(&mut uart, p.bar0)
+            });
+        }
     }
 
 
