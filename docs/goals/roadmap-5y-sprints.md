@@ -73,6 +73,22 @@ Measured against the plan, not from memory:
   restarted after every board reset (the FTDI re-enumeration kills
   the old cat's fd silently — the log froze at 21:24 while the
   process lived).
+- **2026-12-20 (night) — N1 opened: the IBKR paper-bridge's first
+  gate CLOSED**: the connector's flow is REVIEW_AND_APPROVE (the
+  direct submission blocked — the human-in-the-loop enforced by the
+  connector itself, matching omni-order's lifecycle-gate philosophy).
+  Order instruction #100 created: AAPL BUY LIMIT $1.00 × 1, DAY —
+  250× below the market on an unfunded GBP account, so the
+  instruction cannot execute even if approved (double-safe by
+  construction). The queue verified (get_order_instructions: 1
+  instruction, is_new). THE WIRE TRANCHE BLOCKER: the switch's
+  broadcast lockout survived 2.2 h of true LAN silence — ADR-0038's
+  managed-switch acquisition is now BLOCKING for all wire-dependent
+  tranches (the fn3 chatter must be verified before any live-fire
+  cycle; the lockout outlasted the modeled recovery twice).
+  Meanwhile the board's own loop stands: 501 frames decoded across
+  the APs, 510 trades, persistence verified — the execution bridge
+  is the next surface, not the data plane.
 - **2026-12-20 (night) — the IGMP join builder landed; the multicast
   delivery still blocked by the switch's configuration**: the kernel
   TXs an IGMPv2 membership report for 239.10.10.10 at the phase and
