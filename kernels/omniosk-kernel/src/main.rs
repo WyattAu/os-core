@@ -3373,8 +3373,9 @@ fn loopback_demo(
     tag: &str,
 ) -> (usize, usize) {
     let mac = i340::mac_read(probe.bar0);
-    // SAFETY: BAR0 identity-mapped (the probe proved it).
-    unsafe { i340::set_loopback(probe.bar0, true) };
+    // The loopback was set by the caller while the RX was DISABLED —
+    // the live switch wedged the chip once (the CPU hung in an MMIO
+    // read, measured). The OFF restore stays here at the end.
     let mut txbuf = [0u8; 96];
     let mut buf = [0u8; 2048];
     let mut sent = 0usize;
@@ -3421,8 +3422,13 @@ fn loopback_demo(
         use core::sync::atomic::Ordering;
         // SAFETY: the statics hold the armed ring + the TX ring (the
         // handoff from the gate phase); the boot thread owns them.
+        // The loopback is set BEFORE the fresh arm — the RX disabled
+        // during the mode switch (the live switch wedged the chip,
+        // measured).
         let (pre_sent, pre_recvd) = unsafe {
             (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map_or((0, 0), |(p, r)| {
+                unsafe { i340::set_loopback(p.bar0, true) };
+                unsafe { i340::rx_program(p, r) };
                 (*core::ptr::addr_of_mut!(I340_TX))
                     .as_mut()
                     .map_or((0, 0), |(tp, tr)| {
@@ -4177,7 +4183,13 @@ fn loopback_demo(
     {
         use core::sync::atomic::Ordering;
         let mut buf = [0u8; 2048];
-        // Fresh arm: the ring may have quiesced since the early window.
+        // The loopback set BEFORE the fresh arm (the RX disabled — the
+        // live switch wedged the chip once, measured).
+        unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map(|(p, _r)| {
+                i340::set_loopback(p.bar0, true)
+            });
+        }
         unsafe {
             (*core::ptr::addr_of_mut!(I340_RX))
                 .as_mut()
