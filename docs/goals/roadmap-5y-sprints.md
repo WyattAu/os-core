@@ -185,6 +185,21 @@ Measured against the plan, not from memory:
   ALL wire-dependent tranches are BLOCKED until the fn3 chatter
   verifies non-zero. The kernel-side tranches (B2's prerequisites,
   C1 MSI-X, the tick-store integration) proceed regardless.**
+
+  **The counter-level diagnosis (2026-12-20 03:00): the suppression is
+  PER-PORT and LATCHED on fn3 — measured by the chip counters: the
+  RTL's port (enp3s0) received 364 broadcast frames during a ping
+  span while fn3 received 6 (the unicast replies only); a 600-frame
+  UNICAST burst to fn3's own IP delivered ~13. The port is throttled
+  at ~1% for ALL traffic classes, the throttle survives link bounces
+  and 10+ hours of silence, and no frame class is exempt. THE
+  UNBLOCK REQUIRES THE SWITCH-SIDE ACTION: the router's admin
+  interface (the fn3 port's storm-control/rate-limit reset — the
+  ASUS management, the user's credentials) or the managed-switch
+  acquisition (ADR-0038). Until then: the wire-dependent verdicts
+  (tranche 2's clean re-confirmation, the TX wire delivery, the
+  per-frame stamps on live traffic) are queued; the kernel-side
+  tranches proceed.**
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception
