@@ -3415,6 +3415,7 @@ fn loopback_demo(
     // loop. The A/B window re-runs it post-NVMe for the arbitration
     // measurement.
     {
+        wdt_diag(&mut ports, 0xDA); // the feed window entered
         use core::sync::atomic::Ordering;
         // SAFETY: the statics hold the armed ring + the TX ring (the
         // handoff from the gate phase); the boot thread owns them.
@@ -3682,7 +3683,9 @@ fn loopback_demo(
         // The root-port arbitration instrument: cap the NVMe's DMA
         // bursts BEFORE the smoke, so the late A/B window measures
         // the co-resident-DMA starvation with short bursts.
+        wdt_diag(&mut ports, 0xD6); // pre-MRRS-cap needle
         nvme::mrrs_cap_128();
+        wdt_diag(&mut ports, 0xD7); // post-MRRS-cap needle
         let mut nvme_session = nvme::smoke(&nvme_pages, hw);
         let mut nvme_ok = nvme_session.is_some();
         cmos::write_stage(
@@ -4034,6 +4037,7 @@ fn loopback_demo(
     // Tick-count-based window: ~400 ticks (~400 ms at the PIT's ~1 kHz)
     // regardless of TCG speed — the iteration count varies inversely
     // with the emulation speed, the tick count does not.
+    wdt_diag(&mut ports, 0xD8); // pre-witness needle
     let deadline = TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) + 400;
     let mut rotation_ok = false;
     let mut retire_ok = false;
