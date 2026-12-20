@@ -866,6 +866,74 @@ pub fn set_loopback(bar0: u32, on: bool) {
     );
 }
 
+// ---- The internal PHY's MDIO access (the loopback path the
+// datasheet recommends for the internal-PHY parts: LBM stays 00b and
+// the PHY is looped via its own registers instead — 7.10.1 LBM note).
+
+const REG_MDIC: u32 = 0x00010;
+
+/// Reads a PHY register via MDIO (the MDIC at 0x00010). Returns None
+/// on the MDIO error or the ready timeout.
+pub unsafe fn mdio_read(bar0: u32, phy: u32, reg: u32) -> Option<u16> {
+    let cmd = ((reg & 0x1F) << 16) | ((phy & 0x1F) << 21);
+    csr32_wr(bar0, REG_MDIC, cmd);
+    let mut spins = 0u32;
+    while spins < 2_000_000 {
+        let v = csr32(bar0, REG_MDIC);
+        if v & 0x4000_0000 != 0 {
+            return None; // the MDIO error
+        }
+        if v & 0x2000_0000 != 0 {
+            return Some((v & 0xFFFF) as u16);
+        }
+        spins += 1;
+        core::hint::spin_loop();
+    }
+    None
+}
+
+/// Writes a PHY register via MDIO. Returns false on the timeout.
+pub unsafe fn mdio_write(bar0: u32, phy: u32, reg: u32, data: u16) -> bool {
+    let cmd = u32::from(data)
+        | ((reg & 0x1F) << 16)
+        | ((phy & 0x1F) << 21)
+        | 0x0400_0000; // the MDIO opcode: write
+    csr32_wr(bar0, REG_MDIC, cmd);
+    let mut spins = 0u32;
+    while spins < 2_000_000 {
+        let v = csr32(bar0, REG_MDIC);
+        if v & 0x4000_0000 != 0 {
+            return false;
+        }
+        if v & 0x2000_0000 != 0 {
+            return true;
+        }
+        spins += 1;
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// Sets or clears the PHY's loopback bit (the control register 0,
+/// bit 14 — the IEEE 802.3 loopback). fn3's internal PHY: the
+/// datasheet's recommended loopback for the internal-PHY parts.
+pub unsafe fn phy_loopback_set(bar0: u32, phy: u32, on: bool) -> bool {
+    let cur = match mdio_read(bar0, phy, 0) {
+        Some(v) => v,
+        None => return false,
+    };
+    mdio_write(
+        bar0,
+        phy,
+        0,
+        if on {
+            cur | 0x4000
+        } else {
+            cur & !0x4000
+        },
+    )
+}
+
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
 /// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
 /// completion rides the RS command bit (the per-descriptor status

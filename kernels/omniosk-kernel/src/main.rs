@@ -3366,9 +3366,8 @@ fn loopback_demo(
     tag: &str,
 ) -> (usize, usize) {
     let mac = i340::mac_read(probe.bar0);
-    // The loopback was set by the caller while the RX was DISABLED —
-    // the live switch wedged the chip once (the CPU hung in an MMIO
-    // read, measured). The OFF restore stays here at the end.
+    // The PHY loopback was set by the caller (the datasheet's
+    // internal-PHY path); the OFF restore stays here at the end.
     let mut txbuf = [0u8; 96];
     let mut buf = [0u8; 2048];
     let mut sent = 0usize;
@@ -3394,7 +3393,11 @@ fn loopback_demo(
         let _ = uart;
     }
     // SAFETY: BAR0 identity-mapped.
-    unsafe { i340::set_loopback(probe.bar0, false) };
+    unsafe {
+        for phy in 1..=4u32 {
+            i340::phy_loopback_set(probe.bar0, phy, false);
+        }
+    };
     uart.write_str("I340: loopback ");
     uart.write_str(tag);
     uart.write_str(": sent=");
@@ -3415,12 +3418,13 @@ fn loopback_demo(
         use core::sync::atomic::Ordering;
         // SAFETY: the statics hold the armed ring + the TX ring (the
         // handoff from the gate phase); the boot thread owns them.
-        // The loopback is set BEFORE the fresh arm — the RX disabled
-        // during the mode switch (the live switch wedged the chip,
-        // measured).
+        // The PHY loopback (the datasheet's internal-PHY path) is set
+        // on the quad's PHYs — fn3's among them.
         let (pre_sent, pre_recvd) = unsafe {
             (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map_or((0, 0), |(p, r)| {
-                unsafe { i340::set_loopback(p.bar0, true) };
+                for phy in 1..=4u32 {
+                    i340::phy_loopback_set(p.bar0, phy, true);
+                }
                 unsafe { i340::rx_program(p, r) };
                 (*core::ptr::addr_of_mut!(I340_TX))
                     .as_mut()
@@ -4176,11 +4180,12 @@ fn loopback_demo(
     {
         use core::sync::atomic::Ordering;
         let mut buf = [0u8; 2048];
-        // The loopback set BEFORE the fresh arm (the RX disabled — the
-        // live switch wedged the chip once, measured).
+        // The PHY loopback refresh before the fresh arm.
         unsafe {
             (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map(|(p, _r)| {
-                i340::set_loopback(p.bar0, true)
+                for phy in 1..=4u32 {
+                    i340::phy_loopback_set(p.bar0, phy, true);
+                }
             });
         }
         unsafe {
