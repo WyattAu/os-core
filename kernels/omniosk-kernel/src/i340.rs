@@ -287,7 +287,6 @@ const REG_RDT: u32 = 0x2818;
 /// the datasheet's buffer evidence register — PBS at 0x1008 reads 0
 /// on this chip while igb receives fine, it is not the knob).
 const REG_IRPBS: u32 = 0x2404;
-const REG_PSRTYPE: u32 = 0x5480;
 
 // SAFETY: the caller's contract — BAR0 identity-mapped (the probe
 // proved reads; the link sweep proved writes land on this silicon).
@@ -313,8 +312,7 @@ fn csr32_wr(bar0: u32, off: u32, v: u32) {
 /// identity-mapped, so the physical addresses dereference directly.
 pub struct RxRing {
     pub ring_phys: usize,
-    /// The ring page: RX_DESCS x 16-byte advanced descriptor slots.
-    pub ring_ptr: *mut u8,
+    pub ring_ptr: *mut omniosk::i340_desc::RxDescLegacy,
     pub bufs_phys: [usize; RX_DESCS],
     pub bufs_ptr: [*mut u8; RX_DESCS],
     /// The next descriptor to consume.
@@ -434,20 +432,19 @@ pub unsafe fn rx_program(probe: &Probe, ring: &mut RxRing) {
         aspm_off_fn(b, d, f);
     }
     for i in 0..RX_DESCS {
-        // SAFETY: the slot bytes are ours; the advanced READ half is
-        // [pkt_addr(8), hdr_addr(8)=0 — the one-buffer mode].
-        let slot = unsafe { ring.ring_ptr.add(i * 16) };
-        omniosk::i340_desc::rx_desc_adv::set_read(
-            unsafe { &mut *(slot as *mut [u8; 16]) },
-            ring.bufs_phys[i] as u64,
-            0,
+        core::ptr::write_volatile(
+            ring.ring_ptr.add(i),
+            omniosk::i340_desc::RxDescLegacy {
+                address: ring.bufs_phys[i] as u64,
+                length: 0,
+                checksum: 0,
+                status: 0,
+                errors: 0,
+                vlan_tag: 0,
+            },
         );
     }
-    // Program the ring while receive is disabled. The descriptor type
-    // rides PSRTYPE.DESCTYPE on the 82580 (bits 27:25): 001b = the
-    // advanced one-buffer mode (the type is a REGISTER field here,
-    // not a descriptor marker).
-    csr32_wr(probe.bar0, REG_PSRTYPE, 0x0200_0000);
+    // Program the ring while receive is disabled.
     csr32_wr(probe.bar0, REG_RXCTL, csr32(probe.bar0, REG_RXCTL) & !0x2);
     // SRRCTL.BSIZEPACKET is bits [6:0] in 1 KB units (82580 datasheet
     // 7.10.2; igb's live 0x42000402 on this board decodes BSIZEPACKET=2
@@ -492,32 +489,32 @@ pub unsafe fn rx_poll(probe: &Probe, ring: &mut RxRing) -> RxPoll {
         first_err: 0,
     };
     while ring.tail != (rdh as usize) % RX_DESCS {
-        // SAFETY: the slot bytes are ours; the advanced writeback
-        // parse: the status at bytes 8..10, the length at 12..14.
-        let slot = unsafe { ring.ring_ptr.add(ring.tail * 16) };
-        let d = unsafe { core::ptr::read_volatile(slot as *const [u8; 16]) };
-        let st = omniosk::i340_desc::rx_desc_adv::wb_status(&d);
-        if st & omniosk::i340_desc::rx_adv_status::DD == 0 {
+        let d = core::ptr::read_volatile(ring.ring_ptr.add(ring.tail));
+        if d.status & omniosk::i340_desc::rx_status::DD == 0 {
             break; // the head passed but this slot is not written yet
         }
         out.frames += 1;
         if out.frames == 1 {
-            out.first_len = omniosk::i340_desc::rx_desc_adv::wb_length(&d);
-            out.first_eop = st & omniosk::i340_desc::rx_adv_status::EOP != 0;
-            out.first_err = d[10];
+            out.first_len = d.length;
+            out.first_eop = d.status & omniosk::i340_desc::rx_status::EOP != 0;
+            out.first_err = d.errors;
             let bp = ring.bufs_ptr[ring.tail];
             for (k, b) in out.first_hdr.iter_mut().enumerate() {
                 // SAFETY: the buffer page is ours; DD is read first.
                 *b = core::ptr::read_volatile(bp.add(k));
             }
         }
-        // Re-arm: same buffer, status cleared, handed back via RDT
-        // (the advanced READ half re-written — hdr_addr 0).
-        let rslot = unsafe { ring.ring_ptr.add(ring.tail * 16) };
-        omniosk::i340_desc::rx_desc_adv::set_read(
-            unsafe { &mut *(rslot as *mut [u8; 16]) },
-            ring.bufs_phys[ring.tail] as u64,
-            0,
+        // Re-arm: same buffer, status cleared, handed back via RDT.
+        core::ptr::write_volatile(
+            ring.ring_ptr.add(ring.tail),
+            omniosk::i340_desc::RxDescLegacy {
+                address: ring.bufs_phys[ring.tail] as u64,
+                length: 0,
+                checksum: 0,
+                status: 0,
+                errors: 0,
+                vlan_tag: 0,
+            },
         );
         ring.tail = (ring.tail + 1) % RX_DESCS;
     }
@@ -544,13 +541,11 @@ pub unsafe fn rx_recv(
     if ring.tail == (rdh as usize) % RX_DESCS {
         return None;
     }
-    let slot = unsafe { ring.ring_ptr.add(ring.tail * 16) };
-    let d = unsafe { core::ptr::read_volatile(slot as *const [u8; 16]) };
-    let st = omniosk::i340_desc::rx_desc_adv::wb_status(&d);
-    if st & omniosk::i340_desc::rx_adv_status::DD == 0 {
+    let d = core::ptr::read_volatile(ring.ring_ptr.add(ring.tail));
+    if d.status & omniosk::i340_desc::rx_status::DD == 0 {
         return None;
     }
-    let len = omniosk::i340_desc::rx_desc_adv::wb_length(&d) as usize;
+    let len = d.length as usize;
     let bp = ring.bufs_ptr[ring.tail];
     // The stamp head-read is DIAGNOSTIC: the TS placement does not
     // exist on this silicon in legacy mode (measured: the first 8
@@ -568,13 +563,17 @@ pub unsafe fn rx_recv(
         // SAFETY: the buffer page is ours; DD was read before the copy.
         *b = core::ptr::read_volatile(bp.add(k));
     }
-    // Re-arm: same buffer, status cleared, handed back via RDT
-    // (the advanced READ half re-written — hdr_addr 0).
-    let rslot = unsafe { ring.ring_ptr.add(ring.tail * 16) };
-    omniosk::i340_desc::rx_desc_adv::set_read(
-        unsafe { &mut *(rslot as *mut [u8; 16]) },
-        ring.bufs_phys[ring.tail] as u64,
-        0,
+    // Re-arm: same buffer, status cleared, handed back via RDT.
+    core::ptr::write_volatile(
+        ring.ring_ptr.add(ring.tail),
+        omniosk::i340_desc::RxDescLegacy {
+            address: ring.bufs_phys[ring.tail] as u64,
+            length: 0,
+            checksum: 0,
+            status: 0,
+            errors: 0,
+            vlan_tag: 0,
+        },
     );
     ring.tail = (ring.tail + 1) % RX_DESCS;
     rdt_write(bar0, ring.tail);
@@ -679,7 +678,7 @@ pub fn tdh_read(bar0: u32) -> u32 {
 /// received fine — measured 2026-12-20; the per-frame buffer stamps
 /// need the advanced-descriptor route instead).
 pub fn rxstamp_arm(bar0: u32) {
-    csr32_wr(bar0, REG_TSYNCRXCTL, 0x4000_0018);
+    csr32_wr(bar0, REG_TSYNCRXCTL, 0x0000_0018);
     csr32_wr(bar0, REG_TSAUXC, csr32(bar0, REG_TSAUXC) & !0x8000_0000);
     csr32_wr(bar0, REG_TIMINCA, 0);
 }
