@@ -176,6 +176,25 @@ Measured against the plan, not from memory:
   the datasheet session before the next cycle. The revert state: the
   legacy RX (the proven config), the loopback demo code retained (the
   investigation's subject), the RXSTMPL fallback for the latency.
+
+  **The evidence-channel loss (2026-12-20 night): the FTDI serial
+  adapter physically detached (absent from the board's USB — the
+  overnight watchdog cycles shook it loose), and the CMOS diagnostic
+  bytes (0x3E/0x3F) were wiped (0xFF) by the POST/battery during the
+  power events — the loopback demo's verdicts are LOST with both
+  channels. THE USER'S PHYSICAL ACTIONS REQUIRED: (1) re-seat the
+  FTDI adapter on the board's USB (the serial returns; the capture:
+  `stty -F /dev/ttyUSB0 115200 raw -echo; cat /dev/ttyUSB0 >> the log`),
+  (2) the router's admin: reset fn3's port storm-control (the
+  wire returns) or acquire the managed switch (ADR-0038). The
+  deployed build (the current main's kernel: the legacy RX + the
+  loopback demo + the needles + the MRRS cap + the IGMPv3 join) is
+  READY on /boot — the first cycle after the adapter re-seat and the
+  port reset delivers all pending verdicts in one pass. The CMOS
+  needle channel: unreliable across the POST cycles (the diagnostic
+  bytes are POST-owned on this AMI board — the earlier persistence
+  was luck); the serial is the primary evidence channel going
+  forward.**
   02:13): the lockout persisted 2.2 HOURS of verified true LAN
   silence — far beyond the ~30-minute recovery observed once. The
   switch's lockout class is longer than modeled, and the script's
