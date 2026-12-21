@@ -263,7 +263,14 @@ Measured against the plan, not from memory:
   verifies non-zero. The kernel-side tranches (B2's prerequisites,
   C1 MSI-X, the tick-store integration) proceed regardless.**
 
-  **The serial path: physically dead (2026-12-20 night) — the wire test
+  **The serial path: physically dead (2026-12-20 night) — the port
+  mismatch identified: the omniosk prints to COM1 (0x3F8) while the
+  board's DB9 may be mapped to COM2 (0x2F8) — the CachyOS's ttyS0
+  port address needs verification (setserial or
+  /sys/class/tty/ttyS0). The board went down at 02:10 Dec 21 and has
+  not recovered — the watchdog cycle or the manual power cycle is
+  needed. The wire lockout also persisted 2.2 h past the modeled
+  recovery.** — the wire test
   at the chip-counter level: fn3 received 2 frames from a 100-frame
   burst (the suppression: still partially active on the switch), while
   the serial captured 0 bytes at every baud (115200 through 9600) —
