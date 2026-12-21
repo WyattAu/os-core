@@ -177,12 +177,18 @@ Measured against the plan, not from memory:
   legacy RX (the proven config), the loopback demo code retained (the
   investigation's subject), the RXSTMPL fallback for the latency.
 
-  **The evidence-channel loss (2026-12-20 night): the FTDI serial
-  adapter physically detached (absent from the board's USB — the
-  overnight watchdog cycles shook it loose), and the CMOS diagnostic
-  bytes (0x3E/0x3F) were wiped (0xFF) by the POST/battery during the
-  power events — the loopback demo's verdicts are LOST with both
-  channels. THE USER'S PHYSICAL ACTIONS REQUIRED: (1) re-seat the
+  **The evidence-channel loss (2026-12-20 night), the corrected
+  diagnosis: the FT232 USB-serial dongle is PRESENT and enumerated on
+  the operator workstation's USB (Bus 001 Device 009, 0403:6001 — the
+  earlier 'absent from the board's USB' claim checked the wrong
+  side). The serial path is: the board's UART header → the cable →
+  the dongle → /dev/ttyUSB0 on the operator. The dongle works; the
+  capture reads it; the log stays at 0 bytes even through the board's
+  boot spam — THE SIGNAL PATH IS BROKEN AT THE BOARD'S UART HEADER:
+  the cable is loose at the board's end (shaken by the watchdog
+  cycles). Additionally, the CMOS diagnostic bytes (0x3E/0x3F) were
+  wiped to 0xFF by the POST/battery during the power events — the
+  loopback demo's verdicts are LOST with both channels. THE USER'S PHYSICAL ACTIONS REQUIRED: (1) re-seat the
   FTDI adapter on the board's USB (the serial returns; the capture:
   `stty -F /dev/ttyUSB0 115200 raw -echo; cat /dev/ttyUSB0 >> the log`),
   (2) the router's admin: reset fn3's port storm-control (the
