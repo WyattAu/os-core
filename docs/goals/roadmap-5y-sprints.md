@@ -209,7 +209,21 @@ Measured against the plan, not from memory:
   unreadable; the serial is the only evidence channel — the FTDI
   re-seat is the prerequisite for every hardware verdict.**
 
-  **The serial's capture reliability (2026-12-20 night): the FTDI
+  **The serial's capture reliability (2026-12-20 night):
+  the baud dropped to 38400 (the divisor 3, the byte-exact test
+  updated, the host tests green) and the operator's stty matched —
+  the capture receives BYTES now (716 in the log) but the content is
+  GARBLED: a baud mismatch remains between the board's UART and the
+  FTDI's tty. THE NEXT SESSION'S SERIAL FIX (in order): (1) verify
+  the operator's stty after each capture restart (the 38400 persists
+  across the re-invocations only if the -F applies before the open —
+  the race is real), (2) try 57600 on both ends (the divisor 2 — the
+  middle rate, the least rounding), (3) the FTDI's latency timer
+  (sysfs: latency_timer=1) for the buffer behavior. UNTIL THE SERIAL
+  READS CLEAN TEXT: the hardware verdicts remain queue-and-retry; the
+  chip counters (ethtool -S) are the only live evidence channel; the
+  loopback demo's sent/recvd land in the CMOS (write_loopback_verdict)
+  but the POST wipes them per cycle.** the FTDI
   tty is LOSING data — the 10:48 run's full I340 trail (thousands of
   bytes) captured as 16 bytes of noise; the FTDI's internal buffer
   and/or the tty's 4KB window are overflowing under the boot+run's
