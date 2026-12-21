@@ -202,7 +202,25 @@ Measured against the plan, not from memory:
   was luck); the serial is the primary evidence channel going
   forward.**
 
-  **The CMOS verdict channel: RETIRED (2026-12-20 06:30) — the
+  **The CMOS verdict channel: RETIRED (2026-12-20 06:30) —
+  the overnight power events wiped the diagnostic bytes to 0xFF and the
+  POST re-writes them per cycle (measured twice: the earlier needle
+  persistence was luck). write_loopback_verdict's bytes are
+  unreadable; the serial is the only evidence channel — the FTDI
+  re-seat is the prerequisite for every hardware verdict.**
+
+  **The serial's capture reliability (2026-12-20 night): the FTDI
+  tty is LOSING data — the 10:48 run's full I340 trail (thousands of
+  bytes) captured as 16 bytes of noise; the FTDI's internal buffer
+  and/or the tty's 4KB window are overflowing under the boot+run's
+  print rate. The next session's serial fix (in order of preference):
+  (1) the capture with a larger buffer (dd bs=64k conv=notrunc or a
+  python read loop at 64KB granularity), (2) the baud drop to 38400
+  (the print rate halves, the buffer keeps up), (3) the second
+  capture process on the same fd (the race: unreliable). UNTIL THE
+  SERIAL CAPTURE IS RELIABLE: the hardware verdicts remain
+  queue-and-retry; the CMOS is retired; the chip counters (ethtool
+  -S) are the only live evidence channel.** the
   overnight power events wiped the diagnostic bytes to 0xFF and the
   POST re-writes them per cycle (measured twice: the earlier needle
   persistence was luck). write_loopback_verdict's bytes are
