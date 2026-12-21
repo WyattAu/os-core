@@ -23,6 +23,98 @@ pub trait PortIo {
 /// The COM1 base port.
 pub const COM1: u16 = 0x3F8;
 
+/// A bounded byte-buffer adapter implementing `core::fmt::Write`:
+/// the verdict lines built via `write!` — type-safe, bounds-checked;
+/// overflow truncates instead of panicking (the manual push chains
+/// overflowed the 96-byte tags, measured 2026-12-20).
+pub struct TagWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl TagWriter<'_> {
+    /// Creates the writer over `buf`.
+    pub fn new(buf: &mut [u8]) -> TagWriter<'_> {
+        TagWriter { buf, pos: 0 }
+    }
+
+    /// The number of bytes written so far (the from_utf8 slice length).
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// Writes `s` raw (the passthrough for the non-formatted text).
+    pub fn push_str(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let remaining = self.buf.len().saturating_sub(self.pos);
+        let n = bytes.len().min(remaining);
+        if n > 0 {
+            let end = self.pos + n;
+            self.buf[self.pos..end].copy_from_slice(&bytes[..n]);
+            self.pos += n;
+        }
+    }
+
+    /// Writes `v` as the zero-padded 8-char lowercase hex (matching
+    /// the kernel's write_hex32 format).
+    pub fn push_hex32(&mut self, v: u32) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut tmp = [0u8; 8];
+        for (i, shift) in (0..32).step_by(4).rev().enumerate() {
+            tmp[i] = HEX[((v >> shift) & 0xF) as usize];
+        }
+        self.push_str(core::str::from_utf8(&tmp).unwrap_or(""));
+    }
+}
+
+impl core::fmt::Write for TagWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.push_str(s);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tag_writer_tests {
+    use super::TagWriter;
+    use core::fmt::Write as _;
+
+    #[test]
+    fn writes_literal_and_decimal() {
+        let mut buf = [0u8; 64];
+        let pos = {
+            let mut w = TagWriter::new(&mut buf);
+            let _ = write!(w, "frames={}", 501usize);
+            w.pos()
+        };
+        assert_eq!(&buf[..pos], b"frames=501");
+    }
+
+    #[test]
+    fn truncates_at_capacity() {
+        let mut buf = [0u8; 8];
+        let pos = {
+            let mut w = TagWriter::new(&mut buf);
+            let _ = write!(w, "this string is way longer than 8 bytes");
+            w.pos()
+        };
+        assert_eq!(pos, 8);
+        assert_eq!(&buf[..], b"this str");
+    }
+
+    #[test]
+    fn hex32_format_matches_write_hex32() {
+        let mut buf = [0u8; 64];
+        let pos = {
+            let mut w = TagWriter::new(&mut buf);
+            let _ = write!(w, "{:08x}", 0xDEAD_BEEF_u32);
+            w.pos()
+        };
+        assert_eq!(&buf[..pos], b"deadbeef");
+    }
+}
+
+
 /// A 16550-style UART on a base port.
 pub struct Serial<P: PortIo> {
     ports: P,

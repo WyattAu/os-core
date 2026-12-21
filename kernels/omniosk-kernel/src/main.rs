@@ -408,7 +408,48 @@ pub static mut WDT_DIAG: [u32; 4] = [0; 4];
 
 /// The breadcrumb wrapper: bumps the milestone-progress counter (the
 /// stall watchdog's input) and writes the CMOS diagnostic byte.
-pub(crate) fn wdt_diag(ports: &mut RawPorts, v: u8) {
+
+/// The instrument needles: the CMOS diagnostic values written via
+/// `wdt_diag` at the phase boundaries. The names are the contract;
+/// the values are the trace-ring positions. Each constant's comment
+/// names the span it brackets.
+pub(crate) mod nd {
+    pub const BEACON_RX_SUMMARY: u8 = 0xB1;
+    pub const BEACON_RX_SEND_FAIL: u8 = 0xB2;
+    pub const BEACON_RX_SEND_OK: u8 = 0xB3;
+    pub const BEACON_DUMP_FAIL: u8 = 0xB4;
+    pub const BEACON_DUMP_OK: u8 = 0xB5;
+    pub const PERSIST_ENTER: u8 = 0xB6;
+    pub const PERSIST_FAIL: u8 = 0xB7;
+    pub const PERSIST_OK: u8 = 0xB8;
+    pub const PERSIST_BEACON_FAIL: u8 = 0xB9;
+    pub const PERSIST_BEACON_OK: u8 = 0xBA;
+    pub const STAGE_RESET: u8 = 0xC0;
+    pub const HEAP_WALK: u8 = 0xC1;
+    pub const NVME_START: u8 = 0xC2;
+    pub const NVME_QUIESCE: u8 = 0xC3;
+    pub const GATE_WINDOW_PRE: u8 = 0xC4;
+    pub const KEYSTONE: u8 = 0xC5;
+    pub const FEED_START: u8 = 0xC6;
+    pub const BEACON_TX: u8 = 0xC8;
+    pub const SWEEP: u8 = 0xCA;
+    pub const LOOPBACK_TX: u8 = 0xCB;
+    pub const MRRS_CLEAR: u8 = 0xCD;
+    pub const MRRS_SKIP: u8 = 0xCE;
+    pub const PRE_TIMER_SLEEP: u8 = 0xD1;
+    pub const IGMP_JOIN: u8 = 0xD3;
+    pub const PRE_PROBE: u8 = 0xD5;
+    pub const PRE_MRRS: u8 = 0xD6;
+    pub const POST_MRRS: u8 = 0xD7;
+    pub const PRE_WITNESS: u8 = 0xD8;
+    pub const POST_WITNESS: u8 = 0xD9;
+    pub const FEED_WINDOW: u8 = 0xDA;
+    pub const SLEEP_NO_TICK: u8 = 0xE1;
+    pub const SLEEP_BAIL: u8 = 0xE2;
+}
+
+
+fn wdt_diag(ports: &mut RawPorts, v: u8) {
     MAIN_LOOP_PROGRESS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     cmos::write_diag(ports, v);
     // The boot black-box: the same byte into the trace ring (readable
@@ -3415,7 +3456,7 @@ fn loopback_demo(
     // loop. The A/B window re-runs it post-NVMe for the arbitration
     // measurement.
     {
-        wdt_diag(&mut ports, 0xDA); // the feed window entered
+        wdt_diag(&mut ports, nd::FEED_WINDOW);
         use core::sync::atomic::Ordering;
         // SAFETY: the statics hold the armed ring + the TX ring (the
         // handoff from the gate phase); the boot thread owns them.
@@ -3683,9 +3724,9 @@ fn loopback_demo(
         // The root-port arbitration instrument: cap the NVMe's DMA
         // bursts BEFORE the smoke, so the late A/B window measures
         // the co-resident-DMA starvation with short bursts.
-        wdt_diag(&mut ports, 0xD6); // pre-MRRS-cap needle
+        wdt_diag(&mut ports, nd::PRE_MRRS);
         nvme::mrrs_cap_128();
-        wdt_diag(&mut ports, 0xD7); // post-MRRS-cap needle
+        wdt_diag(&mut ports, nd::POST_MRRS);
         let mut nvme_session = nvme::smoke(&nvme_pages, hw);
         let mut nvme_ok = nvme_session.is_some();
         cmos::write_stage(
@@ -4037,7 +4078,7 @@ fn loopback_demo(
     // Tick-count-based window: ~400 ticks (~400 ms at the PIT's ~1 kHz)
     // regardless of TCG speed — the iteration count varies inversely
     // with the emulation speed, the tick count does not.
-    wdt_diag(&mut ports, 0xD8); // pre-witness needle
+    wdt_diag(&mut ports, nd::PRE_WITNESS);
     let deadline = TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) + 400;
     let mut rotation_ok = false;
     let mut retire_ok = false;
@@ -4114,6 +4155,10 @@ fn loopback_demo(
         write_hex32(&mut uart, s_runs as u32);
         uart.write_str("\n");
     }
+
+    // The witness window exited: the PIT survived the task dispatch
+    // (or the dispatch hung inside — the D8/D9 pair names the span).
+    wdt_diag(&mut ports, 0xD9); // post-witness needle
 
     // ---- sleep: interrupt-driven halt for ~250 ms of ticks ----
     // PASS requires the elapsed ticks to track the request within
