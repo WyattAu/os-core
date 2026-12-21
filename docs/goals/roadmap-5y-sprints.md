@@ -250,6 +250,19 @@ Measured against the plan, not from memory:
   verifies non-zero. The kernel-side tranches (B2's prerequisites,
   C1 MSI-X, the tick-store integration) proceed regardless.**
 
+  **The serial path: physically dead (2026-12-20 night) — the wire test
+  at the chip-counter level: fn3 received 2 frames from a 100-frame
+  burst (the suppression: still partially active on the switch), while
+  the serial captured 0 bytes at every baud (115200 through 9600) —
+  the FTDI dongle receives nothing from the board's UART, the cable
+  or connector is physically broken. The board's CachyOS has no serial
+  console configured (the cmdline: no console=, the gettys inactive),
+  so the silence is expected in CachyOS — but the omniosk's boot
+  writes to COM1 (0x3F8) via the Super I/O and produced nothing. The
+  serial evidence channel is DOWN until the cable/connector is
+  physically replaced or the board's UART-to-DB9 path is verified
+  with a multimeter.**
+
   **The counter-level diagnosis (2026-12-20 03:00): the suppression is
   PER-PORT and LATCHED on fn3 — measured by the chip counters: the
   RTL's port (enp3s0) received 364 broadcast frames during a ping
