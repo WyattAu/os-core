@@ -195,6 +195,13 @@ Measured against the plan, not from memory:
   bytes are POST-owned on this AMI board — the earlier persistence
   was luck); the serial is the primary evidence channel going
   forward.**
+
+  **The CMOS verdict channel: RETIRED (2026-12-20 06:30) — the
+  overnight power events wiped the diagnostic bytes to 0xFF and the
+  POST re-writes them per cycle (measured twice: the earlier needle
+  persistence was luck). write_loopback_verdict's bytes are
+  unreadable; the serial is the only evidence channel — the FTDI
+  re-seat is the prerequisite for every hardware verdict.**
   02:13): the lockout persisted 2.2 HOURS of verified true LAN
   silence — far beyond the ~30-minute recovery observed once. The
   switch's lockout class is longer than modeled, and the script's

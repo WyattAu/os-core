@@ -117,6 +117,28 @@ pub fn write_stage(ports: &mut impl PortIo, stage: u8) {
 /// overwrite — the last value is the furthest exit step reached
 /// (same monotonic contract as the stage byte). Survives the halt
 /// like the markers; readable from the running OS.
+
+/// The loopback demo's verdict: the sent count into 0x3D, the
+/// received count into 0x3E, and 0x3F = the high-nibble pair
+/// ((sent >> 8) << 4) | ((recvd >> 8) & 0xF) — the 12-bit counts in
+/// 3 CMOS bytes, readable from CachyOS via /dev/port without a
+/// serial console. Clobbers the marker word's 0x3D (the RTL beacon's
+/// claim bits — stale by the time the loopback demo runs).
+pub fn write_loopback_verdict(
+    sent: usize,
+    recvd: usize,
+    ports: &mut impl PortIo,
+) {
+    cmos_write_byte(0x3D, (sent & 0xFF) as u8, ports);
+    cmos_write_byte(0x3E, (recvd & 0xFF) as u8, ports);
+    cmos_write_byte(
+        0x3F,
+        ((((sent >> 8) & 0x0F) << 4) | ((recvd >> 8) & 0x0F)) as u8,
+        ports,
+    );
+}
+
+
 pub fn write_diag(ports: &mut impl PortIo, v: u8) {
     if CMOS_LOCK
         .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
