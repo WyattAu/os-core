@@ -209,7 +209,20 @@ Measured against the plan, not from memory:
   unreadable; the serial is the only evidence channel — the FTDI
   re-seat is the prerequisite for every hardware verdict.**
 
-  **The serial's capture reliability (2026-12-20 night):
+  **The serial's baud investigation (2026-12-20 23:00→06:35): the
+  capture produced IDENTICAL garbled bytes at 115200 and 38400 — the
+  FTDI is reading its internal buffer (the stale data), not the live
+  line, or the board's UART is at an unexpected baud. The divisor-3
+  fix is in the source and the lib test passes (the byte-exact
+  init sequence updated to 0x03), but the kernel binary's hash did
+  not change after the lib touch — the stale-lib rebuild race is
+  real and undiagnosed. THE NEXT SESSION'S SERIAL INVESTIGATION:
+  (1) verify the kernel binary's divisor byte in the ELF (objdump/
+  hexdump the init sequence), (2) re-seat the FTDI dongle on the
+  workstation's USB (the re-enumeration clears the stale fd), (3)
+  the baud auto-detect (the capture at each baud: the clean ASCII
+  found), (4) if the garbled persists: the FTDI's internal buffer
+  flush (the TIOCINQ ioctl) or the socat/pterم proxy.**
   the baud dropped to 38400 (the divisor 3, the byte-exact test
   updated, the host tests green) and the operator's stty matched —
   the capture receives BYTES now (716 in the log) but the content is
