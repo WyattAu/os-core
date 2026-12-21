@@ -37,7 +37,9 @@ impl<P: PortIo> Serial<P> {
     }
 
     /// Runs the classic 16550 init: disable interrupts, set the divisor
-    /// (115200 baud), 8N1, clear FIFOs, enable FIFO.
+    /// (38400 baud — the FTDI tty's buffer keeps up at this rate; 115200
+    /// overflowed it under the boot+run print volume, losing the verdicts),
+    /// 8N1, clear FIFOs, enable FIFO.
     pub fn init(&mut self, divisor: u16) {
         let p = self.base;
         self.ports.out(p + 1, 0x00); // disable interrupts
@@ -115,14 +117,14 @@ mod tests {
             },
             COM1,
         );
-        // 115200 baud = divisor 1.
-        uart.init(1);
+        // 38400 baud = divisor 3.
+        uart.init(3);
         assert_eq!(
             *writes.borrow(),
             vec![
                 (COM1 + 1, 0x00),
                 (COM1 + 3, 0x80),
-                (COM1, 0x01),
+                (COM1, 0x03),
                 (COM1 + 1, 0x00),
                 (COM1 + 3, 0x03),
                 (COM1 + 2, 0xC7),
