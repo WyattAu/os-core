@@ -994,6 +994,39 @@ pub unsafe fn loopback_mode_on(bar0: u32, phy_addr: u32) {
     csr32_wr(bar0, 0x0018, (ext & !0x00C0_0000) | 0x00C0_0000);
 }
 
+
+/// Enables the 82580's MAC loopback per the datasheet's Section
+/// 3.5.6.2: the CTRL force bits (FRCSPD/FRCDPLX/FD/SPEED=1G), the
+/// CTRL_EXT.LINK_MODE=11b, and the PHY AN disable via MDIO. The
+/// RCTL.LBM must already be set to 01 by the caller. Without these
+/// three config steps the TX engine waits for a CRS that never
+/// arrives (the force bits are what lets the MAC transmit without
+/// the PHY's carrier-sense).
+///
+/// # Safety
+/// BAR0 identity-mapped; the MDIO access requires the chip's clock
+/// running (the link bring-up's SLU ensures this).
+pub unsafe fn enable_mac_loopback(bar0: u32, phy_addr: u32) {
+    // 3. The CTRL force bits: FD + FRCSPD + FRCDPLX, SPEED = 10b
+    //    (1G), ILOS clear (fn3 has a link).
+    let ctrl = csr32(bar0, 0x0000);
+    let mut f = (ctrl | 0x0000_0001          // FD (bit 0)
+        | 0x0000_0800                        // FRCSPD (bit 11)
+        | 0x0000_1000)                       // FRCDPLX (bit 12)
+        & !(0x0000_0200 | 0x0000_0080);      // clear SPEED old + ILOS
+    f |= 0x0000_0200;                        // SPEED = 10b (1G)
+    csr32_wr(bar0, 0x0000, f);
+
+    // 7. CTRL_EXT.LINK_MODE = 11b (bits 23:22).
+    let ext = csr32(bar0, 0x0018);
+    csr32_wr(bar0, 0x0018, (ext & !0x00C0_0000) | 0x00C0_0000);
+
+    // 6. The PHY's auto-negotiation disable (the MDIO write reg 0,
+    //    bit 12 clear). The 82580's internal PHY: the addr 1.
+    let an = mdio_read(bar0, phy_addr, 0).unwrap_or(0);
+    mdio_write(bar0, phy_addr, 0, an & !0x1000);
+}
+
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
 /// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
 /// completion rides the RS command bit (the per-descriptor status

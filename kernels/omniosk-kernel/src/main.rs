@@ -3468,6 +3468,9 @@ fn loopback_demo(
                     i340::phy_loopback_set(p.bar0, phy, true);
                 }
                 unsafe { i340::rx_program(p, r) };
+                // The MAC loopback procedure: the CTRL force bits +
+                // the CTRL_EXT.LINK_MODE + the PHY AN disable.
+                unsafe { i340::enable_mac_loopback(p.bar0, 1) };
                 (*core::ptr::addr_of_mut!(I340_TX))
                     .as_mut()
                     .map_or((0, 0), |(tp, tr)| {
@@ -4242,6 +4245,11 @@ fn loopback_demo(
                 for phy in 1..=4u32 {
                     i340::phy_loopback_set(p.bar0, phy, true);
                 }
+            });
+        }
+        unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map(|(p, _r)| {
+                i340::enable_mac_loopback(p.bar0, 1)
             });
         }
         unsafe {
