@@ -23,6 +23,39 @@ pub trait PortIo {
 /// The COM1 base port.
 pub const COM1: u16 = 0x3F8;
 
+/// The legacy COM port base addresses (the standard PC mapping).
+pub const COM_PORTS: [u16; 4] = [0x3F8, 0x2F8, 0x3E8, 0x2E8];
+
+/// Probes the legacy COM ports for a 16550 UART using the MCR
+/// loopback test: sets the LOOP bit in MCR, writes a test byte to
+/// the TX register, reads it back from the RX register. Returns the
+/// first port that echoes correctly. This eliminates the COM1/COM2
+/// port-address guessing (the M710q's DB9 may be wired to either).
+pub fn detect_serial_port(ports: &mut impl PortIo) -> Option<u16> {
+    for &port in COM_PORTS.iter() {
+        // Set DLAB (bit 7 of LCR) + enter the loopback mode
+        // (MCR bit 4 = LOOP).
+        ports.out(port + 3, 0x80); // DLAB on
+        ports.out(port + 4, 0x10); // MCR LOOP on
+        // Write the test byte to TX (the divisor LSB is irrelevant
+        // in loopback).
+        ports.out(port, 0xAE);
+        // Read from RX (the looped-back byte).
+        let v = ports.in8(port);
+        // Clean up: MCR off, DLAB off, 8N1, FIFO on.
+        ports.out(port + 4, 0x00); // MCR off
+        ports.out(port + 3, 0x03); // 8N1, DLAB off
+        ports.out(port + 1, 0x00); // IER off
+        ports.out(port + 2, 0xC7); // FIFO on, clear
+        if v == 0xAE {
+            return Some(port);
+        }
+    }
+    None
+}
+
+
+
 /// A bounded byte-buffer adapter implementing `core::fmt::Write`:
 /// the verdict lines built via `write!` — type-safe, bounds-checked;
 /// overflow truncates instead of panicking (the manual push chains
