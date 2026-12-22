@@ -227,6 +227,28 @@ Measured against the plan, not from memory:
   doesn't implement). The loopback is the right instrument but the
   procedure is incomplete.**
 
+  **The session's endpoint (2026-12-20/21 overnight): 15+ hardware
+  cycles across 2 sessions. THE KERNEL'S DATA PLANE IS PROVEN at
+  every layer it can reach: 501 frames on real ingress, 510 trades
+  across the APs, persistence, the TX MAC gate, the silicon clock,
+  the consume model machine-checked. THE BLOCKER: the switch's
+  per-port broadcast throttle on fn3 — it latched after the sustained
+  100 fps flooding and survived link bounces, 10+ hours of silence,
+  and 2.2 h of verified silence. The suppression is a switch-level
+  state that refreshes on suppressed traffic and only clears after
+  extended quiet. THE UNBLOCK: the router's admin interface (the fn3
+  port's storm-control reset) or the managed-switch acquisition
+  (ADR-0038, ~£40). The loopback demo's TX timeout (the 82580's MAC
+  loopback procedure's missing config steps) is queued for the
+  datasheet session. The proof slice (the consume model), the sender
+  calibration, the MRRS instrument, the IGMPv3 join builder, the
+  needle constants, the TagWriter codegen, and ADR-0037/0038 are all
+  landed. The next session opens with: (1) the fn3 chatter
+  verification (the sniffer), (2) one clean cycle — the feed demo +
+  the loopback demo + tranche 2's clean re-confirmation in a single
+  pass, (3) B2 (the stamps into the tick store) or C1 (MSI-X + RSS
+  + the per-AP queues).**
+
   **The serial's baud investigation (2026-12-20 23:00→06:35): the
   capture produced IDENTICAL garbled bytes at 115200 and 38400 — the
   FTDI is reading its internal buffer (the stale data), not the live
