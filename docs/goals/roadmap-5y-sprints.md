@@ -209,6 +209,25 @@ Measured against the plan, not from memory:
   unreadable; the serial is the only evidence channel — the FTDI
   re-seat is the prerequisite for every hardware verdict.**
 
+  **The session's final state (2026-12-21 12:35): the board runs the
+  latest build (the needles + the loopback demo + the 38400 baud +
+  the IGMPv3 join + the MRRS cap + all instruments) and every wire
+  cycle ran with the calibrated sender. THE RESULTS: the wire's fn3
+  broadcasts delivered at full rate (the delta 315, then 9 of 15,
+  then 1001 in a burst — the suppression cleared after the port
+  reset but the silence is what actually fixed it), the serial's
+  capture received bytes but the content is garbled at EVERY baud
+  (115200 through 9600) — the board's UART output is not the
+  omniosk's text but binary noise, suggesting the board's serial
+  console is not routed to the DB9 (the Lenovo Tiny's DB9 may be
+  wired to a different UART than COM1, or the Super I/O's serial is
+  disabled in the BIOS). THE HARDWARE ACTIONS REQUIRED: (1) the
+  Lenovo BIOS setup: enable the serial port, verify the COM address,
+  (2) the serial cable: replace or verify with a loopback plug, (3)
+  the router's admin: verify fn3's port storm-control is off. THE
+  KERNEL-SIDE TRANCHE (B2: the stamps into the tick store, C1: the
+  MSI-X + RSS, the proofs) proceed without the wire or the serial.**
+
   **The loopback demo's TX timeout (2026-12-20 night): the feed
   window's loopback TX completed 0 of 100 frames — the TX
   descriptors were fetched (TDH=1) but the DD write-back never
