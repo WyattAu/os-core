@@ -953,6 +953,47 @@ pub unsafe fn phy_loopback_set(bar0: u32, phy: u32, on: bool) -> bool {
     )
 }
 
+
+/// Puts the 82580 into MAC loopback mode per the datasheet's
+/// Section 3.5.6.2 procedure:
+/// 1. RCTL.LBM = 01 (bits 7:6)
+/// 2. CTRL.SLU (already set by the link bring-up)
+/// 3. CTRL.FRCSPD (bit 11) & FRCDPLX (bit 12)
+/// 4. CTRL.SPEED = 10b (1G) and CTRL.FD (bit 0)
+/// 5. CTRL.ILOS cleared (fn3 has a link)
+/// 6. The PHY's auto-negotiation disabled (the MDIO write reg 0,
+///    bit 12 clear)
+/// 7. CTRL_EXT.LINK_MODE = 11b
+///
+/// The single-bit RCTL.LBM write alone does NOT engage the loop —
+/// the CTRL force bits and the PHY AN disable are required (the
+/// datasheet's procedure is the sequence, not a single field).
+pub unsafe fn loopback_mode_on(bar0: u32, phy_addr: u32) {
+    // 1. RCTL.LBM = 01 (bits 7:6).
+    let rctl = csr32(bar0, REG_RXCTL);
+    csr32_wr(bar0, REG_RXCTL, (rctl & !0xC0) | 0x40);
+
+    // 3-5. CTRL: FRCSPD + FRCDPLX + FD + SPEED = 10b (1G).
+    // ILOS (bit 7) stays clear (fn3 has a link).
+    let ctrl = csr32(bar0, 0x0000);
+    let mut f = (ctrl | 0x0000_0001          // FD (bit 0)
+        | 0x0000_0800                        // FRCSPD (bit 11)
+        | 0x0000_1000)                       // FRCDPLX (bit 12)
+        & !(0x0000_0300 | 0x0000_0080);      // clear SPEED + ILOS
+    f |= 0x0000_0200;                        // SPEED = 10b (1G)
+    csr32_wr(bar0, 0x0000, f);
+
+    // 6. The PHY's auto-negotiation disable (the MDIO write reg 0,
+    //    bit 12 clear). The 82580's internal PHYs: the addresses
+    //    1-4 for the ports 0-3.
+    let an = mdio_read(bar0, phy_addr, 0).unwrap_or(0);
+    mdio_write(bar0, phy_addr, 0, an & !0x1000);
+
+    // 7. CTRL_EXT.LINK_MODE = 11b (bits 23:22, the mask 0x00C0_0000).
+    let ext = csr32(bar0, 0x0018);
+    csr32_wr(bar0, 0x0018, (ext & !0x00C0_0000) | 0x00C0_0000);
+}
+
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
 /// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
 /// completion rides the RS command bit (the per-descriptor status

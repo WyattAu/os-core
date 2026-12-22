@@ -41,7 +41,7 @@ pub fn detect_serial_port(ports: &mut impl PortIo) -> Option<u16> {
         // in loopback).
         ports.out(port, 0xAE);
         // Read from RX (the looped-back byte).
-        let v = ports.in8(port);
+        let v = ports.inp(port);
         // Clean up: MCR off, DLAB off, 8N1, FIFO on.
         ports.out(port + 4, 0x00); // MCR off
         ports.out(port + 3, 0x03); // 8N1, DLAB off
