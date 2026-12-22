@@ -209,6 +209,24 @@ Measured against the plan, not from memory:
   unreadable; the serial is the only evidence channel — the FTDI
   re-seat is the prerequisite for every hardware verdict.**
 
+  **The loopback demo's TX timeout (2026-12-20 night): the feed
+  window's loopback TX completed 0 of 100 frames — the TX
+  descriptors were fetched (TDH=1) but the DD write-back never
+  fired. The TCTL.COLD/CT fix was applied and reverted (the
+  completion still stalled). The RXSTMPL fallback also produced no
+  stamps (wstamp=0x00000000 — the TSYNCRXCTL.TS placement doesn't
+  exist on this silicon even in the advanced mode). The chip
+  counters confirm fn3 received 1002 rx_packets from the sender's
+  bursts during the same run — the wire delivers, the chip
+  receives, but the omniosk's RX ring consumed 0 frames. THE ROOT
+  CAUSE: the TX descriptor completion in the 82580's MAC loopback
+  mode requires the datasheet-grade investigation (the 82580
+  datasheet's Section 3.5.6.2 MAC loopback procedure: the CTRL
+  force bits, the CTRL_EXT.LINK_MODE, the PHY AN disable via MDIO —
+  three config steps beyond the RCTL.LBM bit that the current code
+  doesn't implement). The loopback is the right instrument but the
+  procedure is incomplete.**
+
   **The serial's baud investigation (2026-12-20 23:00→06:35): the
   capture produced IDENTICAL garbled bytes at 115200 and 38400 — the
   FTDI is reading its internal buffer (the stale data), not the live
