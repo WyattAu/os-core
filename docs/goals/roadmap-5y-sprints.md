@@ -227,6 +227,23 @@ Measured against the plan, not from memory:
   doesn't implement). The loopback is the right instrument but the
   procedure is incomplete.**
 
+  **The session's endpoint (2026-12-21): the wire lockout persisted
+  through every cycle despite the calibrated sender (the bursts, the
+  timing, the rate) — the switch's broadcast suppression is a
+  latched state that only clears after EXTENDED quiet (the recovery
+  observed once after ~2h; the suppression re-tripped on the next
+  sustained send). The loopback demo: sent=0/recvd=0 in every
+  cycle — the TX timeout persists despite the MAC loopback
+  procedure's implementation (the CTRL force bits, the CTRL_EXT
+  LINK_MODE, the PHY AN disable all set). THE ROOT CAUSE: likely
+  the 82580's TX engine in MAC loopback mode requires additional
+  configuration (the TX descriptor format must match the RX's
+  advanced mode; the TXDCTL thresholds; the chip's TX path enable
+  bits beyond TCTL.EN). The next session: the datasheet session
+  (the 82580's TX descriptor format + the loopback mode's TX
+  requirements + the TXDCTL semantics), then the loopback demo's
+  second cycle. The wire's fn3 chatter: verify first (the sniffer).**
+
   **The session's endpoint (2026-12-20/21 overnight): 15+ hardware
   cycles across 2 sessions. THE KERNEL'S DATA PLANE IS PROVEN at
   every layer it can reach: 501 frames on real ingress, 510 trades
