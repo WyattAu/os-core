@@ -228,6 +228,21 @@ Measured against the plan, not from memory:
   KERNEL-SIDE TRANCHE (B2: the stamps into the tick store, C1: the
   MSI-X + RSS, the proofs) proceed without the wire or the serial.**
 
+  **The serial capture's baud auto-detect (2026-12-21 04:45): all
+  five bauds (115200 through 9600) delivered 0 bytes — the FTDI
+  dongle receives NOTHING from the board's UART. The FT232 is
+  present on the workstation's USB (Bus 001 Device 016 after the
+  re-enumeration from the re-plug), the ftdi_sio driver is loaded,
+  /dev/ttyUSB0 exists — but the serial side receives nothing. The
+  board's CachyOS writes to /dev/ttyS0 successfully (the earlier
+  wire test delivered "IRTEST-OK" through the same path — the path
+  WAS working). The break: the cable between the board's DB9 and
+  the dongle's serial side, or the board's DB9 connector itself.
+  THE USER'S PHYSICAL ACTION: replace the serial cable, or test
+  with a known-good cable. Until the serial works: the hardware
+  verdicts are unreadable (the evidence channel is down); the
+  kernel-side tranches (B2, C1) proceed regardless.**
+
   **The loopback demo's TX timeout (2026-12-20 night): the feed
   window's loopback TX completed 0 of 100 frames — the TX
   descriptors were fetched (TDH=1) but the DD write-back never
