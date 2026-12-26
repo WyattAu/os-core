@@ -937,20 +937,17 @@ pub unsafe fn phy_scan_print(uart: &mut crate::Serial<crate::RawPorts>,
 /// bit 14 — the IEEE 802.3 loopback). fn3's internal PHY: the
 /// datasheet's recommended loopback for the internal-PHY parts.
 pub unsafe fn phy_loopback_set(bar0: u32, phy: u32, on: bool) -> bool {
-    let cur = match mdio_read(bar0, phy, 0) {
-        Some(v) => v,
-        None => return false,
-    };
-    mdio_write(
-        bar0,
-        phy,
-        0,
-        if on {
-            cur | 0x4000
-        } else {
-            cur & !0x4000
-        },
-    )
+    // igb's proven copper-loopback control word (e1000_setup_copper_
+    // loopback_82575): 0x4140 = loopback (bit 14) + full duplex (bit 8)
+    // + 1 Gb/s select (bit 6), auto-neg bit 12 clear. The old `cur |
+    // 0x4000` left the speed select at 10 Mb while the MAC sat at the
+    // forced 1 G — the speed mismatch starved the TX FIFO (TDH
+    // advanced, the frame never drained, DD never fired; measured
+    // across the 2026-12-26 runs). The loopback state also makes the
+    // PHY REPORT a 1G-FD link, so the MAC's TX clock flows without any
+    // CTRL/LINK_MODE forcing — the igb shape layers NOTHING else.
+    // Off = the PHY reset (bit 15): AN re-enabled, the strap state back.
+    mdio_write(bar0, phy, 0, if on { 0x4140 } else { 0x8000 })
 }
 
 

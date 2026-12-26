@@ -3492,12 +3492,16 @@ fn loopback_demo(
         let (pre_sent, pre_recvd) = unsafe {
             (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map_or((0, 0), |(p, r)| {
                 for phy in 1..=4u32 {
+                    // The igb copper-loopback shape: the PHY control
+                    // word alone (0x4140 = the loopback + 1G FD). The
+                    // PHY then REPORTS a 1G-FD link — the MAC's TX
+                    // clock flows without the CTRL force bits, the
+                    // LINK_MODE writes, or the RCTL.LBM (the layered
+                    // MAC-loopback procedure was the TX-completion
+                    // stall; see i340.rs phy_loopback_set's doc).
                     i340::phy_loopback_set(p.bar0, phy, true);
                 }
                 unsafe { i340::rx_program(p, r) };
-                // The MAC loopback procedure: the CTRL force bits +
-                // the CTRL_EXT.LINK_MODE + the PHY AN disable.
-                unsafe { i340::enable_mac_loopback(p.bar0, 1) };
                 (*core::ptr::addr_of_mut!(I340_TX))
                     .as_mut()
                     .map_or((0, 0), |(tp, tr)| {
@@ -4274,11 +4278,9 @@ fn loopback_demo(
                 }
             });
         }
-        unsafe {
-            (*core::ptr::addr_of_mut!(I340_RX)).as_mut().map(|(p, _r)| {
-                i340::enable_mac_loopback(p.bar0, 1)
-            });
-        }
+        // The MAC-loopback layer is DROPPED here too: the PHY control
+        // word (0x4140) alone is the igb copper-loopback shape; the
+        // layered procedure stalled the TX completion.
         unsafe {
             (*core::ptr::addr_of_mut!(I340_RX))
                 .as_mut()

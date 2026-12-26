@@ -460,6 +460,34 @@ Measured against the plan, not from memory:
   (/tmp/omniosk-cycle.sh). The wire feed demo (the sender-driven
   ingress) remains the SEPARATE tranche-3 gate already closed on
   2026-12-19 with 501 frames.
+- **2026-12-26 (night) — the loopback TX stall's root cause
+  identified and fixed in code; the ELF-that-runs question opened**.
+  The phy_loopback_set wrote `cur | 0x4000` — the loopback bit with
+  the speed select left at 10 Mb — while the MAC sat at the forced
+  1 G. The speed mismatch starves the TX FIFO: TDH advances, the
+  frame never drains, DD never fires — the exact stall signature
+  across every loopback run. THE FIX (igb's proven copper-loopback
+  word, e1000_setup_copper_loopback_82575): the PHY control = 0x4140
+  (the loopback + the full duplex + the 1 G select, AN clear), and
+  the PHY then REPORTS a 1G-FD link so the MAC's TX clock flows
+  WITHOUT the layered CTRL/LINK_MODE/RCTL.LBM forcing — the
+  enable_mac_loopback calls are dropped from both demo windows (the
+  off-path = the PHY reset, 0x8000). Builds 1fa00f4ab16e8757.
+  STILL OPEN after one verification cycle: no persist receipt, no
+  segment — and the serial evidence sharpened the real question: the
+  no-sender run captures the SAME periodic garble at 38400-8N1 with
+  every Serial site inited, while the Linux console at the same
+  38400 prints clean. The observation fits THE RUN PRINTING AT
+  115200 = THE OLD INIT(1) BUILD EXECUTING despite /boot/omniosk.elf
+  being SHA-verified as the new build at every deploy. THE NEXT
+  SESSION'S OPENING MOVE (2 cycles, no code): the capture at 115200
+  during a no-sender run — clean text there = the executed ELF is
+  NOT the deployed one (find what the chained Limine actually
+  loads: its own config fallback, a cached image, or a second ELF on
+  the ESP); garble there = the executed-ELF question dies and the
+  UART-clock theory revives (the divisor-3 clock base on this Super
+  I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
+  tick_dump.py carry the B2 verdict either way.
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception
