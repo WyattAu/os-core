@@ -22,10 +22,13 @@ mod kani;
 
 /// Segment container magic: `OMTICK\0\0`.
 pub const MAGIC: &[u8; 8] = b"OMTICK\0\0";
-/// Wire-format version this crate writes and accepts.
-pub const FORMAT_VERSION: u16 = 2;
-/// Record size in bytes (fixed at 32 by ADR-0017).
-pub const TICK_SIZE: usize = 32;
+/// Wire-format version this crate writes and accepts. v3: the record
+/// grows to 48 B and carries the wire-true silicon stamp (ADR-0039);
+/// v2 segments (the 32 B records) fail the open and re-init fresh.
+pub const FORMAT_VERSION: u16 = 3;
+/// Record size in bytes (v3, ADR-0039: 32 + the wire stamp 8 + the
+/// stamp provenance 4 + the reserved 4).
+pub const TICK_SIZE: usize = 48;
 /// Segment header size in bytes (magic 8, version 2, record size 2,
 /// count 4).
 pub const HEADER_SIZE: usize = 16;
@@ -45,6 +48,15 @@ pub struct Tick {
     pub bid_px: u64,
     /// Best ask, fixed-point price (feed-defined scale).
     pub ask_px: u64,
+    /// Wire-true arrival stamp (ADR-0039): the NIC's RXSTMP latch read
+    /// at the consume — the SYSTIM domain, monotonic. 0 = unstamped
+    /// (the record came through a path without the stamp channel).
+    pub wire_ns: u64,
+    /// Stamp provenance (ADR-0039): bit 0 = `wire_ns` is a live
+    /// silicon latch; bits 1-31 reserved (0 on the wire).
+    pub stamp_flags: u32,
+    /// Reserved, 0 on the wire (the 48 B alignment pad).
+    pub rsvd: u32,
 }
 
 /// LE `u64` into `dst[off..off+8]`; ignored when out of bounds.
@@ -96,6 +108,10 @@ impl Tick {
         put_u32(dst, 12, self.flags);
         put_u64(dst, 16, self.bid_px);
         put_u64(dst, 24, self.ask_px);
+        // v3 (ADR-0039): the wire stamp rides after the v1 fields.
+        put_u64(dst, 32, self.wire_ns);
+        put_u32(dst, 40, self.stamp_flags);
+        put_u32(dst, 44, self.rsvd);
     }
 
     /// Decodes a wire tick from `src` (exactly [`TICK_SIZE`] bytes).
@@ -112,6 +128,9 @@ impl Tick {
             flags: get_u32(src, 12)?,
             bid_px: get_u64(src, 16)?,
             ask_px: get_u64(src, 24)?,
+            wire_ns: get_u64(src, 32)?,
+            stamp_flags: get_u32(src, 40)?,
+            rsvd: get_u32(src, 44)?,
         })
     }
 }

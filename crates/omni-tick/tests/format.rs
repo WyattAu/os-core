@@ -28,6 +28,9 @@ fn tick(i: u64) -> Tick {
         flags: u32::try_from(i).unwrap_or_default(),
         bid_px: 4_295_032_500 + i,
         ask_px: 4_295_033_000 + i,
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     }
 }
 
@@ -253,6 +256,9 @@ fn quote(ts: u64, bid: u64) -> Tick {
         flags: 0,
         bid_px: bid,
         ask_px: bid + 1,
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     }
 }
 

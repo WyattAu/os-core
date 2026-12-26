@@ -12,6 +12,9 @@ fn any_tick() -> Tick {
         flags: kani::any(),
         bid_px: kani::any(),
         ask_px: kani::any(),
+        wire_ns: kani::any(),
+        stamp_flags: kani::any(),
+        rsvd: kani::any(),
     }
 }
 

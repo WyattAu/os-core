@@ -58,5 +58,10 @@ pub fn frame_to_tick(frame: &[u8]) -> Option<Tick> {
         bid_px: d.u64_at(body::BID)?,
         ask_px: d.u64_at(body::ASK)?,
         ts_ns: d.u64_at(body::TS)?,
+        // The wire stamp is the KERNEL's contribution (the RXSTMP
+        // latch at the consume, ADR-0039) — the md decode carries 0.
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     })
 }

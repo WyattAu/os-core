@@ -39,6 +39,10 @@ pub fn decide(frame: &[u8], prev_bid: Option<u64>) -> Option<(Side, Tick)> {
         bid_px: d.u64_at(16)?,
         ask_px: ask,
         ts_ns: d.u64_at(32)?,
+        // The wire stamp is the kernel's contribution (ADR-0039).
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     };
     let side = match prev_bid {
         Some(prev) if ask < prev => Side::Sell,

@@ -46,6 +46,9 @@ fn main() {
             flags: 0,
             bid_px: bid,
             ask_px: ask.max(bid),
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
         };
         let mut enc = SbeEncoder::new(&mut wire);
         enc.write_header(32, TICK_TEMPLATE_ID, TICK_SCHEMA_ID, 0);

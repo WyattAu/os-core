@@ -2150,6 +2150,24 @@ fn feed_handle(buf: &[u8; 2048], n: usize) {
         rx_frame.copy_from_slice(src);
     }
     if let Some(tick) = decode_frame(&rx_frame) {
+        // B2 (ADR-0039): the wire-true stamp into the tick store. The
+        // RXSTMP latch holds the MOST RECENT frame's arrival; the
+        // poller consumes one frame per window (measured), so the
+        // read pairs with THIS frame. The stamp rides in the tick's
+        // v3 record (wire_ns + the provenance bit) and persists with
+        // the segment — no serial needed to verify (the scratch dump
+        // shows it from CachyOS).
+        let mut tick = tick;
+        // SAFETY: static mut, read-only here (the poller context).
+        if let Some((probe, _ring)) =
+            (unsafe { (*core::ptr::addr_of_mut!(I340_RX)).as_ref() })
+        {
+            let latch = i340::rxstamp_read(probe.bar0);
+            if latch != 0 {
+                tick.wire_ns = latch;
+                tick.stamp_flags |= 1; // bit 0: a live silicon latch
+            }
+        }
         // SAFETY: static mut with a sole writer (the PIT-dispatched
         // pollers, sequential — no reentrancy).
         let Some(seg_buf) = (unsafe { core::ptr::addr_of_mut!(SEG_BUF).as_mut() })

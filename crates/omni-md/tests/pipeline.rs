@@ -29,6 +29,9 @@ fn canned_frame_decodes_to_exact_tick() {
         flags: 1,
         bid_px: 4_295_032_500,
         ask_px: 4_295_033_000,
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     };
     let frame = encode_frame(&t);
     let back = frame_to_tick(&frame);
@@ -44,6 +47,9 @@ fn hostile_frames_rejected() {
         flags: 0,
         bid_px: 1,
         ask_px: 2,
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     };
     let frame = encode_frame(&t);
 
@@ -73,6 +79,9 @@ fn fanout_delivers_in_publish_order() {
         flags: u32::try_from(i).unwrap_or_default(),
         bid_px: 1000 + i as u64,
         ask_px: 1010 + i as u64,
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     });
     for (i, t) in ticks.iter().enumerate() {
         assert!(fan.publish(i as u64, t), "publish {i} of 5 fits");
@@ -99,6 +108,9 @@ fn strategy_reacts_to_bid_movement() {
         flags: 0,
         bid_px: 1000,
         ask_px: 1002,
+        wire_ns: 0,
+        stamp_flags: 0,
+        rsvd: 0,
     };
     let frame = encode_frame(&t);
 
