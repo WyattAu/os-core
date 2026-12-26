@@ -4560,6 +4560,30 @@ fn loopback_demo(
             // 0xB7 = flush failed mid-loop or read-back mismatch,
             // 0xB8 = all sectors written and verified.
             wdt_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
+            // The persist receipt: the block right after the segment.
+            // The CMOS markers get overwritten by the later phases, so
+            // the persist's outcome lands HERE — CachyOS reads it
+            // directly (the magic + the tick count + the flush verdict
+            // + the first record's wire stamp as the B2 witness). A
+            // count of 0 with the receipt present means the persist
+            // ran but the feed window never decoded a frame.
+            {
+                let mut rcpt = [0u8; 512];
+                rcpt[..8].copy_from_slice(b"OMPERSIST");
+                rcpt[8..16].copy_from_slice(&u64::from(count).to_le_bytes());
+                rcpt[16..24].copy_from_slice(
+                    &(if all_ok { 1u64 } else { 0 }).to_le_bytes(),
+                );
+                // The first record's wire_ns + stamp_flags (v3 layout:
+                // the record starts at 16, wire_ns at +32, flags +40).
+                rcpt[24..32].copy_from_slice(&written[48..56]);
+                rcpt[32..36].copy_from_slice(&written[56..60]);
+                rcpt[36..44].copy_from_slice(b"ADR-0039");
+                if let Some(s2) = session.as_mut() {
+                    use omni_block::BlockDevice;
+                    let _ = s2.write_lba(base + u64::try_from(sectors).unwrap_or(0), &rcpt);
+                }
+            }
             let mut tag = [0u8; 64];
             let mut i = 0usize;
             for c in b"OMNIOSK PERSIST: seg " {
