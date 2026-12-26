@@ -388,6 +388,55 @@ Measured against the plan, not from memory:
   (tranche 2's clean re-confirmation, the TX wire delivery, the
   per-frame stamps on live traffic) are queued; the kernel-side
   tranches proceed.**
+- **2026-12-26 — THE BOOT CHAIN CRACKED: the omniosk boots and runs
+  end to end (the two-layer fire procedure)**. The board's firmware
+  boots SYSTEMD-BOOT (`BootCurrent: 0002` = EFI\\systemd\\systemd-bootx64.efi,
+  first in BootOrder), NOT Limine (Boot0001, second) — every limine.conf
+  edit alone was inert (measured 4 times: the boot-history gaps stayed
+  at the 44-45 s CachyOS-only signature; the CMOS sentinel 0x55 written
+  from Linux survived untouched). The omniosk's systemd-boot entry
+  (`/boot/loader/entries/omniosk.conf`) CHAINS Limine
+  (`efi /EFI/limine/limine_x64.efi`), and the chained Limine makes its
+  OWN entry decision from /boot/limine.conf. THE WORKING FIRE = BOTH
+  LAYERS IN ONE BREATH: `bootctl set-oneshot omniosk.conf` (the
+  systemd-boot layer) + `sed default_entry: OMNIOSK` in
+  /boot/limine.conf (the Limine layer) + the reboot — one layer alone
+  lands CachyOS (the one-shot alone: Limine boots its own default =
+  CachyOS; the limine default alone: systemd-boot boots cachyos.conf
+  and Limine never runs). The omniosk-restore-boot.service rewrites
+  the Limine default back to CachyOS on every CachyOS boot — the sed
+  must run immediately before each fire. With both layers: the omniosk
+  ran its full phase set (~10 min incl. the stall watchdog's recovery
+  reset) and the CMOS markers changed FRESH per run
+  (0x07040000 → 0x07270000 → 0x07180000: the RTL phase's RxConfig
+  claim fingerprint differs per boot — the claims are live, the stage
+  0x0A + diag 0xD1 = the normal full-run exit signature; D1 is the
+  last sleep-helper entry before the exit, NOT a stall — every sleep
+  overwrites the needle).
+- **2026-12-26 — the serial's root causes found in code and fixed;
+  the run-time garble remains physical**. (1) The firmware POST leaves
+  COM1 at 38400 8-O-1 (LCR 0x13, divisor 3 — read via /dev/port on the
+  board); Linux skips the reprogram when the divisor matches its cache,
+  so the parity poisons every later session — the Linux↔Linux echo is
+  byte-exact only after clearing the parity (SERIAL-38400-OK,
+  PARITY-FIXED delivered clean). (2) The kernel's kernel_main was still
+  init(1)=115200 — the summary's "divisor 3" fix had only ever landed
+  in the host test; the code now inits ALL six Serial sites to 38400
+  8N1 (build 85c73e3fe10c4f9d deployed, SHA-verified on /boot). (3)
+  The runs' serial output STILL captures as a 4-distinct-byte periodic
+  pattern (0xE0/0x1C/0xFC/0x00 dominating, 0 clean ASCII), IDENTICAL
+  at the 38400-8N1 and the 115200-8N1 captures — NOT a baud mismatch
+  (the same-baud 8-O-1 alias would pass the even-ones bytes clean, and
+  a fixed ratio would differ between the two capture rates). The
+  suspicion: the physical coupling into the unshielded serial cable
+  during the runs (the sender's 100 fps flood, the APs' chatter) or
+  the dongle-side artifact. THE NEXT SESSION'S SERIAL TEST: the
+  capture during a run with the sender OFF; then the shielded cable /
+  the ferrite / the ground-reference check. The evidence channels that
+  DO work: the wire (the fn3 link 1000, the broadcasts deliver, the
+  calibrated sender 6000 frames/run ×3), the CMOS (the structured
+  verdicts, fresh per run, stable within a session), the chip
+  counters (reset per Linux boot — no cross-boot deltas).
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception

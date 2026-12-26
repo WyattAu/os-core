@@ -1202,6 +1202,7 @@ fn best_ram_above(min_addr: usize) -> Option<(usize, usize)> {
             let mut dbg_ports = RawPorts;
             cmos::write_diag(&mut dbg_ports, 0xC9);
             let mut dbg_uart = Serial::new(RawPorts, COM1);
+        dbg_uart.init(3); // 38400 8N1: clear the firmware's 8-O-1 leftover
             dbg_uart.write_str("heap: walk begin entries_hi=");
             write_hex32(&mut dbg_uart, (entries_ptr >> 32) as u32);
             dbg_uart.write_str("\n");
@@ -1587,6 +1588,7 @@ extern "C" fn fault_tick(vector: usize) -> ! {
     }
     let mut ports = RawPorts;
     let mut uart = Serial::new(RawPorts, COM1);
+        uart.init(3); // 38400 8N1: clear the firmware's 8-O-1 leftover
     uart.write_str("\nFAULT vec=");
     write_hex32(&mut uart, vector as u32);
     // CR2: the faulting address for page faults (0 otherwise) — one
@@ -1976,6 +1978,7 @@ fn kernel_sleep_ticks(uart: &mut Serial<RawPorts>, target: usize) -> usize {
 fn timer_smoke(min_ticks: usize, max_iterations: usize) -> usize {
     use core::sync::atomic::Ordering;
     let mut dbg = Serial::new(RawPorts, COM1);
+        dbg.init(3); // 38400 8N1: clear the firmware's 8-O-1 leftover
     let mut iters = 0usize;
     while iters < max_iterations {
         let now = TIMER_TICKS.load(Ordering::Relaxed);
@@ -2243,6 +2246,7 @@ fn task_blockcheck(ctx: &mut TaskCtx) -> TaskFlow {
     use core::sync::atomic::Ordering;
     use omni_block::BlockDevice;
     let mut dbg = Serial::new(RawPorts, COM1);
+        dbg.init(3); // 38400 8N1: clear the firmware's 8-O-1 leftover
     // SAFETY: dispatch context (IF cleared, no reentrancy); the static
     // is the sole owner of the session (same pattern as SCHED).
     let session = core::ptr::addr_of_mut!(NVME_SESSION);
@@ -2587,6 +2591,7 @@ impl PortIo for RawPorts {
 fn panic(info: &PanicInfo) -> ! {
     let mut ports = RawPorts;
     let mut uart = Serial::new(RawPorts, COM1);
+        uart.init(3); // 38400 8N1: clear the firmware's 8-O-1 leftover
     uart.write_str("\nOMNIOSK PANIC\n");
     cmos::write_stage(&mut ports, cmos::STAGE_PANIC);
     if let Some(loc) = info.location() {
@@ -2924,7 +2929,11 @@ unsafe fn load_and_jump(count: usize, entry: usize, tramp: *mut u8) -> ! {
 extern "C" fn kernel_main() -> ! {
     let mut ports = RawPorts;
     let mut uart = Serial::new(RawPorts, COM1);
-    uart.init(1);
+    // Divisor 3 = 38400 8N1: matches the CachyOS console cmdline and
+    // the FTDI capture. Also clears the parity Limine leaves (LCR
+    // 0x13, 8-O-1) — without this the whole boot's serial evidence
+    // garbles when Linux skips the reprogram.
+    uart.init(3);
     BOOT_HW.store(
         usize::from(matches!(boot_protocol(), 2 | 3 | 4)),
         core::sync::atomic::Ordering::Relaxed,
