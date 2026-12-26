@@ -437,6 +437,29 @@ Measured against the plan, not from memory:
   calibrated sender 6000 frames/run ×3), the CMOS (the structured
   verdicts, fresh per run, stable within a session), the chip
   counters (reset per Linux boot — no cross-boot deltas).
+- **2026-12-26 (late) — the feed window identified: it is the
+  LOOPBACK DEMO, not the wire; the senders were feeding a phase that
+  does not persist**. The "feed window" (tranche 3's runtime shape)
+  TXs its OWN SBE frames on fn3 through the MAC loopback into fn3's
+  own RX — "no wire, no switch, no lockout: the self-contained loop."
+  The operator-side senders (6000 broadcast frames ×N, 72k mcast
+  frames across a whole run) never touch it — three clean cycles with
+  the cover-all feed produced NO segment at scratch+64 (the OMTICK
+  magic absent everywhere in the first 2 MB) and NO persist receipt.
+  The loopback demo's frames are the window's only source, and its TX
+  timeout (the queued datasheet session) starves it: sent=0/recvd=0 →
+  an empty segment → the persist writes nothing. THE UNBLOCK CHAIN:
+  the 82580 MAC-loopback TX fix (the datasheet session) → the window
+  fills → the persist runs → the B2 gate (the wire stamps in the
+  store) closes WITHOUT the serial. Instruments landed for it: the
+  persist receipt (the OMPERSIST block at scratch LBA base+8: the tick
+  count, the flush verdict, the first record's wire stamp — CachyOS
+  reads it directly; the code path is count-independent, so its mere
+  presence proves the persist ran), tick_dump.py (the v3 segment
+  parser + the stamp stats), and the two-layer fire script
+  (/tmp/omniosk-cycle.sh). The wire feed demo (the sender-driven
+  ingress) remains the SEPARATE tranche-3 gate already closed on
+  2026-12-19 with 501 frames.
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception
