@@ -1027,6 +1027,75 @@ pub unsafe fn enable_mac_loopback(bar0: u32, phy_addr: u32) {
     mdio_write(bar0, phy_addr, 0, an & !0x1000);
 }
 
+
+/// Builds and transmits a UDP broadcast frame containing the verdict
+/// text. The frame: Ethernet (broadcast dst, our src, IPv4) + IP
+/// (20 B) + UDP (8 B, src/dst 9990) + the payload text. The
+/// operator captures with `tcpdump -A -c 1 'udp port 9999'`.
+///
+/// # Safety
+/// BAR0 identity-mapped; the TX ring armed by `tx_program`.
+pub unsafe fn tx_verdict_broadcast(
+    probe: &Probe,
+    txr: &mut TxRing,
+    text: &str,
+) -> bool {
+    let mut f = [0u8; 512];
+    // Ethernet: the broadcast dst, fn3's MAC as the source, IPv4.
+    for b in f[0..6].iter_mut() {
+        *b = 0xFF;
+    }
+    f[6..12].copy_from_slice(&mac_read(probe.bar0));
+    f[12] = 0x08;
+    f[13] = 0x00;
+    // IP (20 B): v4/IHL5, total length 20 + 8 + text.len(), TTL 64,
+    // protocol 17 (UDP), src 192.168.1.50, dst 255.255.255.255.
+    let total = (20 + 8 + text.len()) as u16;
+    f[14] = 0x45;
+    f[16] = (total >> 8) as u8;
+    f[17] = (total & 0xFF) as u8;
+    f[22] = 64;
+    f[23] = 17;
+    f[26] = 192;
+    f[27] = 168;
+    f[28] = 1;
+    f[29] = 50;
+    f[30] = 255;
+    f[31] = 255;
+    f[32] = 255;
+    f[33] = 255;
+    // The IP header checksum over bytes 14..34.
+    let mut sum = 0u32;
+    let mut i = 14;
+    while i < 34 {
+        sum += u32::from((u16::from(f[i]) << 8) | u16::from(f[i + 1]));
+        i += 2;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    let c = !(sum as u16);
+    f[24] = (c >> 8) as u8;
+    f[25] = (c & 0xFF) as u8;
+    // UDP (8 B): src 9990, dst 9990, length 8 + text.len(), checksum 0.
+    let udp_off = 34;
+    let udp_len = (8 + text.len()) as u16;
+    f[udp_off] = (9990 >> 8) as u8;
+    f[udp_off + 1] = (9990 & 0xFF) as u8;
+    f[udp_off + 2] = (9990 >> 8) as u8;
+    f[udp_off + 3] = (9990 & 0xFF) as u8;
+    f[udp_off + 4] = (udp_len >> 8) as u8;
+    f[udp_off + 5] = (udp_len & 0xFF) as u8;
+    // The payload text after the UDP header.
+    let payload = udp_off + 8;
+    let pb = text.as_bytes();
+    let pn = pb.len().min(f.len() - payload);
+    f[payload..payload + pn].copy_from_slice(&pb[..pn]);
+    let frame_len = payload + pn;
+    // SAFETY: the TX ring armed; BAR0 mapped.
+    unsafe { tx_send(probe, txr, &f[..frame_len]) }
+}
+
 /// Arms the TX path: the descriptor ring, TCTL EN|PSP (enable + pad
 /// short frames to the 64-byte minimum), TXDCTL ENABLE. The descriptor
 /// completion rides the RS command bit (the per-descriptor status
