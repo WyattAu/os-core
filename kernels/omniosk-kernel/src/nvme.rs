@@ -196,18 +196,22 @@ fn io_read_lba(s: &mut NvmeSession, lba: u64) -> bool {
     let tail = s.iosq_tail;
     submit(s.bar, s.iosq, tail, sq_db_off(1, s.stride), IO_QSIZE, &sqe);
     s.iosq_tail = (tail + 1) % IO_QSIZE;
-    let ok = wait_cqe(s.bar, s.iocq, s.cqe_idx, s.cqe_phase, cq_hd_off(1, s.stride), IO_QSIZE)
-        .is_some();
+    let dw3 = wait_cqe(s.bar, s.iocq, s.cqe_idx, s.cqe_phase, cq_hd_off(1, s.stride), IO_QSIZE);
     s.cqe_idx += 1;
     if s.cqe_idx >= IO_QSIZE {
         s.cqe_idx = 0;
         s.cqe_phase = s.cqe_phase.wrapping_add(1) & 1;
     }
-    ok
+    matches!(dw3, Some(v) if (v >> 17 & 0x7FFF) == 0)
 }
 
 /// Submits an I/O write of the session's read page to `lba` and waits
-/// for the completion. False on timeout or status error.
+/// for the completion. False on timeout or status error. Every write
+/// carries FUA (CDW12 bit 30): the SN720's volatile cache accepts
+/// plain writes and a status-0 FLUSH still failed to commit them to
+/// NAND before the post-run power cycle (evidence 2026-12-27: LBA
+/// 4000 zeros after a B8 cycle). FUA requires the data on
+/// non-volatile media BEFORE the completion, per spec.
 fn io_write_lba(s: &mut NvmeSession, lba: u64) -> bool {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x01; // Write
@@ -215,18 +219,17 @@ fn io_write_lba(s: &mut NvmeSession, lba: u64) -> bool {
     sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(s.readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&(lba as u32).to_le_bytes()); // CDW10: SLBA lo
     sqe[44..48].copy_from_slice(&((lba >> 32) as u32).to_le_bytes()); // CDW11: SLBA hi
-    sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
+    sqe[48..52].copy_from_slice(&0x4000_0000u32.to_le_bytes()); // CDW12: FUA, NLB-1 = 0
     let tail = s.iosq_tail;
     submit(s.bar, s.iosq, tail, sq_db_off(1, s.stride), IO_QSIZE, &sqe);
     s.iosq_tail = (tail + 1) % IO_QSIZE;
-    let ok = wait_cqe(s.bar, s.iocq, s.cqe_idx, s.cqe_phase, cq_hd_off(1, s.stride), IO_QSIZE)
-        .is_some();
+    let dw3 = wait_cqe(s.bar, s.iocq, s.cqe_idx, s.cqe_phase, cq_hd_off(1, s.stride), IO_QSIZE);
     s.cqe_idx += 1;
     if s.cqe_idx >= IO_QSIZE {
         s.cqe_idx = 0;
         s.cqe_phase = s.cqe_phase.wrapping_add(1) & 1;
     }
-    ok
+    matches!(dw3, Some(v) if (v >> 17 & 0x7FFF) == 0)
 }
 
 /// Submits an NVMe Flush (opcode 0x00) for namespace 1 and waits for
