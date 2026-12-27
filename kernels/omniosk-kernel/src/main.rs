@@ -3820,8 +3820,32 @@ fn loopback_demo(
                                 .is_ok()
                             && rb == p2;
                         write_ok = ok;
+                        // The breadcrumbs (the CMOS 0x44+): 0x44 = the
+                        // verify verdict, 0x45-0x48 = the scratch base
+                        // LBA (LE). CachyOS reads them post-run — the
+                        // persist gate's state without the serial.
+                        cmos::write_breadcrumb(&mut ports, 0x44, u8::from(ok));
+                        let sl = s_start.to_le_bytes();
+                        for (i, b) in sl.iter().take(4).enumerate() {
+                            cmos::write_breadcrumb(&mut ports, 0x45 + i as u8, *b);
+                        }
                         if ok {
                             SCRATCH_START.store(s_start, core::sync::atomic::Ordering::Relaxed);
+                            // The NVMe-phase receipt (LBA base+9): the
+                            // write itself proves the session is alive
+                            // and records the scratch base — the
+                            // persist gate's state, readable from
+                            // CachyOS with no serial.
+                            {
+                                let mut nv = [0u8; 512];
+                                nv[..8].copy_from_slice(b"OMNVMEOK");
+                                nv[8..16].copy_from_slice(&s_start.to_le_bytes());
+                                nv[16..24].copy_from_slice(&u64::from(s_start + 64).to_le_bytes());
+                                nv[24..32].copy_from_slice(b"ADR-0040");
+                                if session.write_lba(s_start + 9, &nv).is_err() {
+                                    write_ok = false;
+                                }
+                            }
                         }
                     }
                     uart.write_str(if write_ok {
@@ -4562,6 +4586,10 @@ fn loopback_demo(
             // 0xB7 = flush failed mid-loop or read-back mismatch,
             // 0xB8 = all sectors written and verified.
             wdt_diag(&mut ports, if all_ok { 0xB8 } else { 0xB7 });
+            // The breadcrumbs: 0x42 = the tick count (low), 0x43 =
+            // the flush verdict.
+            cmos::write_breadcrumb(&mut ports, 0x42, u8::try_from(count).unwrap_or(0xFF));
+            cmos::write_breadcrumb(&mut ports, 0x43, u8::from(all_ok));
             // The persist receipt: the block right after the segment.
             // The CMOS markers get overwritten by the later phases, so
             // the persist's outcome lands HERE — CachyOS reads it

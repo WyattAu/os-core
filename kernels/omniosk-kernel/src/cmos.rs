@@ -139,6 +139,19 @@ pub fn write_loopback_verdict(
 }
 
 
+/// Writes one byte into the 0x40..0x4F CMOS zone (the phase
+/// breadcrumbs — the per-phase state that survives the reboot to the
+/// CachyOS reader; the markers/stage bytes at 0x38-0x3F stay
+/// dedicated). Out-of-range offsets are dropped.
+pub fn write_breadcrumb(ports: &mut impl PortIo, off: u8, v: u8) {
+    if !(0x40..=0x4F).contains(&off) {
+        return;
+    }
+    CMOS_LOCK.store(true, Ordering::Relaxed);
+    cmos_write_byte(off, v, ports);
+    CMOS_LOCK.store(false, Ordering::Relaxed);
+}
+
 pub fn write_diag(ports: &mut impl PortIo, v: u8) {
     if CMOS_LOCK
         .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
