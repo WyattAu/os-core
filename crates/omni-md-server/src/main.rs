@@ -61,6 +61,11 @@ fn seed_plane(fan: &mut Fanout<64>, segment: &mut SegmentBuf<'_>, n: usize) -> u
             flags: 0,
             bid_px: 4_295_032_500 + i as u64,
             ask_px: 4_295_033_000 + i as u64,
+            // v3 (ADR-0039): the seed feeds a synthetic plane, so the
+            // wire stamp has no silicon provenance — zeros are honest.
+            wire_ns: 0,
+            stamp_flags: 0,
+            rsvd: 0,
         };
         let mut frame = [0u8; FRAME_LEN];
         let mut enc = SbeEncoder::new(&mut frame);

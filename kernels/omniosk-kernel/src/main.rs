@@ -3788,6 +3788,28 @@ fn loopback_demo(
             let mut lba0_again = [0u8; 512];
             let read_ok = session.read_lba(0, &mut lba0).is_ok();
             nvme_ok = if hw {
+                // THE DMA-TRUTH PROBE (2026-12-27): every verify so
+                // far could be stale-RAM theater across warm reboots.
+                // Poison the DMA page, read the real GPT header (LBA
+                // 1), and let the 0x80-zone cells say which world the
+                // driver is in: 0x8A=0x1 the probe read completed,
+                // 0x89=1 the drive's "EFI PART" arrived (DMA real —
+                // the durability question is the drive's cache), 0x89
+                // =2 the page is still 0x5A (no transfer ever happens
+                // — every prior pass was vacuous). Then WCE-off: the
+                // durability lever that does not depend on FLUSH,
+                // verdict at 0x8B.
+                {
+                    use omni_block::BlockDevice;
+                    session.poison_page(0x5A);
+                    let mut pr = [0u8; 512];
+                    let rd_ok = session.read_lba(1, &mut pr).is_ok();
+                    let dma_real = rd_ok && pr[0..8] == *b"EFI PART";
+                    cmos::write_breadcrumb(&mut ports, 0x8A, u8::from(rd_ok));
+                    cmos::write_breadcrumb(&mut ports, 0x89, if dma_real { 1 } else { 2 });
+                    let wce = session.set_write_cache_off();
+                    cmos::write_breadcrumb(&mut ports, 0x8B, u8::from(wce));
+                }
                 let second_ok = session.read_lba(0, &mut lba0_again).is_ok();
                 let consistent =
                     read_ok && second_ok && lba0[..32] == lba0_again[..32];

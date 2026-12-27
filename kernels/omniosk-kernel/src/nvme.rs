@@ -264,6 +264,38 @@ impl NvmeSession {
         io_flush(self)
     }
 
+    /// Fills the session's DMA page with `v`. Used by the DMA-truth
+    /// probe: a poisoned page that still reads back poisoned proves no
+    /// transfer happened.
+    pub fn poison_page(&mut self, v: u8) {
+        for i in 0..512usize {
+            wbyte(self.readb, i, v);
+        }
+    }
+
+    /// Disables the volatile write cache (SET-FEATURES, FID 0x02,
+    /// CDW11 bit 0 = 0). With WCE off every write must reach media
+    /// before its completion — the durability lever that does not
+    /// depend on the drive honoring FLUSH (which the SN720 ignored:
+    /// status-0 flush, cache contents gone at the next power event).
+    pub fn set_write_cache_off(&mut self) -> bool {
+        let mut sqe = [0u8; 64];
+        sqe[0] = 0x09; // Set-Features
+        sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+        sqe[40..44].copy_from_slice(&0x02u32.to_le_bytes()); // CDW10: FID = VWC
+        sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // CDW11: enable=0
+        let tail = self.iosq_tail;
+        submit(self.bar, self.iosq, tail, sq_db_off(1, self.stride), IO_QSIZE, &sqe);
+        self.iosq_tail = (tail + 1) % IO_QSIZE;
+        let dw3 = wait_cqe(self.bar, self.iocq, self.cqe_idx, self.cqe_phase, cq_hd_off(1, self.stride), IO_QSIZE);
+        self.cqe_idx += 1;
+        if self.cqe_idx >= IO_QSIZE {
+            self.cqe_idx = 0;
+            self.cqe_phase = self.cqe_phase.wrapping_add(1) & 1;
+        }
+        matches!(dw3, Some(v) if (v >> 17 & 0x7FFF) == 0)
+    }
+
     /// Reads the OTA update header from LBA 66 and validates it.
     /// Returns the staged ELF size when an update is present.
     /// The read is safe on any disk (live GPT included — the header
