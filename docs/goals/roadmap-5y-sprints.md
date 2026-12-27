@@ -488,6 +488,30 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-27 — the breadcrumbs close the loopback question and
+  open the scratch-location question**. The CMOS free-zone witnesses
+  (0x40-0x48) report from the 04:48 cycle: the persist's diag = 0xB8
+  (all sectors written AND verified — the persist RAN) and the count
+  byte = 197 (ticks persisted!), BUT no receipts/segment at the
+  part3-relative or the probed-absolute offsets — and the base
+  breadcrumb reads 53296 while the sysfs says part3 starts at
+  495923816. THE SPLIT: the loopback fix (the igb 0x4140) WORKED —
+  the window filled and the ticks persisted; the GPT scratch scan
+  disagrees with the sysfs partition start post-power-cycle, so the
+  writes landed at an unknown (possibly wrong) location — a whole-
+  disk receipt search (the OMPERSIST/OMTICK/OMNVMEOK magics) is
+  running to find where. THE NEXT SESSION: (1) locate the receipts
+  (the search result or the targeted re-read), (2) fix the GPT scan's
+  partition match (the name compare against the ACTUAL table — the
+  UTF-16LE walk may read a stale/failing table post-power-cycle, or
+  the scan should verify the partition GUID/type), (3) the B2 gate
+  verdict = the first record's wire_ns ≠ 0 with the provenance bit,
+  read straight from wherever the receipts land. THE SERIAL: the
+  garble = EMI (the switching-noise fingerprint — the 4-byte periodic
+  signature identical at both capture bauds, the idle line silent,
+  the Linux console clean) — the shielded-cable/ferrite fix is
+  physical; the CMOS breadcrumbs (0x40-0x48) + the scratch receipts
+  are the evidence channels that work.
 - **2026-12-19 (night II) — the wire-true stamp in the measurement
   path (tranche 4's core gate) + the TX MAC-level gate closed**: the
   first frame's wirelat reads 4,200 ns — the chip's OWN reception
