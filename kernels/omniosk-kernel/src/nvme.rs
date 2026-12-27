@@ -229,9 +229,38 @@ fn io_write_lba(s: &mut NvmeSession, lba: u64) -> bool {
     ok
 }
 
+/// Submits an NVMe Flush (opcode 0x00) for namespace 1 and waits for
+/// the completion, checking the status. This is the durability point:
+/// the SN720's volatile write cache accepts every write and answers
+/// read-backs from cache, so WITHOUT a flush all data evaporates at
+/// the post-run reboot (evidence 2026-12-27: the whole-disk magic
+/// search found zero receipts on media despite the 0xB8 verdicts,
+/// and LBA 1 still held "EFI PART" after the smoke's LBA-1 write).
+pub(crate) fn io_flush(s: &mut NvmeSession) -> bool {
+    let mut sqe = [0u8; 64];
+    sqe[0] = 0x00; // Flush
+    sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+    let tail = s.iosq_tail;
+    submit(s.bar, s.iosq, tail, sq_db_off(1, s.stride), IO_QSIZE, &sqe);
+    s.iosq_tail = (tail + 1) % IO_QSIZE;
+    let dw3 = wait_cqe(s.bar, s.iocq, s.cqe_idx, s.cqe_phase, cq_hd_off(1, s.stride), IO_QSIZE);
+    s.cqe_idx += 1;
+    if s.cqe_idx >= IO_QSIZE {
+        s.cqe_idx = 0;
+        s.cqe_phase = s.cqe_phase.wrapping_add(1) & 1;
+    }
+    matches!(dw3, Some(v) if (v >> 17 & 0x7FFF) == 0)
+}
+
 use omni_block::{wire, BlockDevice, BlockError};
 
 impl NvmeSession {
+    /// Flushes the namespace's volatile write cache to media. See
+    /// `io_flush` for why this is load-bearing for every persist.
+    pub fn flush(&mut self) -> bool {
+        io_flush(self)
+    }
+
     /// Reads the OTA update header from LBA 66 and validates it.
     /// Returns the staged ELF size when an update is present.
     /// The read is safe on any disk (live GPT included — the header
@@ -771,10 +800,14 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
         }
     }
 
-    // ---- I/O: WRITE a pattern to LBA 1, read it back, verify (REQ-OS-006) ----
+    // ---- I/O: WRITE a pattern to LBA 4000, read it back, verify (REQ-OS-006) ----
     // Fill the scratch page with a known pattern, write one block to
-    // LBA 1, zero the page, read LBA 1 back, compare. Proves the full
+    // LBA 4000, zero the page, read it back, compare. Proves the full
     // block path: data flows device-ward through the I/O SQ and back.
+    // LBA 4000 sits in the free gap between the GPT entry array and
+    // the ESP (LBAs 34..4095) — the historical LBA 1 target was the
+    // GPT header sector, and any later flush would commit the smoke's
+    // garbage straight over "EFI PART".
     const WRT_MAGIC: &[u8] = b"OMNIOSK-WRT-OK!";
     for (i, b) in WRT_MAGIC.iter().enumerate() {
         wbyte(readb, i, *b);
@@ -784,7 +817,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[2..4].copy_from_slice(&5u16.to_le_bytes()); // CID 5
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
     sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
-    sqe[40..44].copy_from_slice(&1u32.to_le_bytes()); // CDW10: SLBA lo = 1
+    sqe[40..44].copy_from_slice(&4000u32.to_le_bytes()); // CDW10: SLBA lo = 4000
     sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
     submit(bar, iosq, 1, sq_db_off(1, stride), IO_QSIZE, &sqe);
     let dw3 = match wait_cqe(bar, iocq, 1, 1, cq_hd_off(1, stride), IO_QSIZE) {
@@ -810,7 +843,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[2..4].copy_from_slice(&6u16.to_le_bytes()); // CID 6
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
     sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
-    sqe[40..44].copy_from_slice(&1u32.to_le_bytes()); // CDW10: SLBA lo = 1
+    sqe[40..44].copy_from_slice(&4000u32.to_le_bytes()); // CDW10: SLBA lo = 4000
     sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
     submit(bar, iosq, 2, sq_db_off(1, stride), IO_QSIZE, &sqe);
     let dw3 = match wait_cqe(bar, iocq, 2, 1, cq_hd_off(1, stride), IO_QSIZE) {

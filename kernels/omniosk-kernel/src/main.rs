@@ -3842,7 +3842,9 @@ fn loopback_demo(
                                 nv[8..16].copy_from_slice(&s_start.to_le_bytes());
                                 nv[16..24].copy_from_slice(&u64::from(s_start + 64).to_le_bytes());
                                 nv[24..32].copy_from_slice(b"ADR-0040");
-                                if session.write_lba(s_start + 9, &nv).is_err() {
+                                if session.write_lba(s_start + 9, &nv).is_err()
+                                    || !session.flush()
+                                {
                                     write_ok = false;
                                 }
                             }
@@ -4576,6 +4578,15 @@ fn loopback_demo(
                     }
                 }
                 if all_ok {
+                    // The durability point: force the volatile write
+                    // cache to NAND BEFORE the read-back — otherwise
+                    // the verify compares cache to cache and the
+                    // post-run reboot discards everything (proven by
+                    // the 2026-12-27 whole-disk search: zero magics
+                    // on media despite the 0xB8 verdicts).
+                    all_ok = s.flush();
+                }
+                if all_ok {
                     let mut rb = [0u8; 512];
                     all_ok = s
                         .read_lba(base, &mut rb)
@@ -4612,6 +4623,7 @@ fn loopback_demo(
                 if let Some(s2) = session.as_mut() {
                     use omni_block::BlockDevice;
                     let _ = s2.write_lba(base + u64::try_from(sectors).unwrap_or(0), &rcpt);
+                    let _ = s2.flush();
                 }
             }
             let mut tag = [0u8; 64];
