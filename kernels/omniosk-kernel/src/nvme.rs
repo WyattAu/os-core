@@ -655,6 +655,16 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     }
     uart.write_str("\nNVME IDENT PASS\n");
 
+    // HMB requirements live in the controller ident (hmpre 0xCC,
+    // hmmin 0xD0 — 4096-byte units; hmmaxd 0x10C, u16 count). Stash
+    // them NOW: the namespace identify below overwrites this page.
+    let hmpre = u32::from_le_bytes([
+        vbyte(ident, 0xCC), vbyte(ident, 0xCD), vbyte(ident, 0xCE), vbyte(ident, 0xCF),
+    ]);
+    let hmmin = u32::from_le_bytes([
+        vbyte(ident, 0xD0), vbyte(ident, 0xD1), vbyte(ident, 0xD2), vbyte(ident, 0xD3),
+    ]);
+
     // ---- admin: Identify Namespace (op 06, CNS 0, NSID 1) ----
     // NSZE (bytes 0-7 of the namespace data) is the device-reported
     // LBA count: the honest capacity for the omni-block trait.
@@ -690,6 +700,101 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     ]);
     LAST_NSZE.store(nsze, core::sync::atomic::Ordering::Relaxed);
 
+    // ---- HMB: the DRAM-less controller's FTL lives in host memory ----
+    // The SN720 is DRAM-less: it uses the Host Memory Buffer feature to
+    // hold its FTL translation tables in RAM the host provides. Linux
+    // sets this up on every boot; the omniosk never did, so the drive's
+    // writes completed status-0 into a cache with no FTL behind it and
+    // nothing ever reached NAND (2026-12-27: FUA, FLUSH, WCE-off all
+    // "accepted", media byte-identical). Carve a contiguous region from
+    // the largest usable memmap entry (HHDM maps all usable RAM), build
+    // the descriptor in its first page, and enable via admin
+    // SET-FEATURES 0x0D. Non-fatal: the canary at LBA 4000 tests the
+    // outcome, not this status.
+    let mut hmb_done = false;
+    if hmpre > 0 {
+        let want = u64::from(hmpre) * 4096;
+        let need_min = u64::from(hmmin) * 4096;
+        let mut carve = want.min(256 * 1024 * 1024);
+        if need_min > carve {
+            carve = need_min.min(256 * 1024 * 1024);
+        }
+        if carve > 8192 {
+            if let Some((entries, count)) = crate::limine::memmap() {
+                let mut best = (0u64, 0u64); // (base, len) of the largest usable region
+                for i in 0..count {
+                    let e = entries + i * 24;
+                    let rd = |off: u64| -> u64 {
+                        let mut v = [0u8; 8];
+                        for (k, b) in v.iter_mut().enumerate() {
+                            *b = unsafe { core::ptr::read_volatile((e + off + k as u64) as *const u8) };
+                        }
+                        u64::from_le_bytes(v)
+                    };
+                    let (base, len, typ) = (rd(0), rd(8), rd(16));
+                    if typ == 0 && len > best.1 {
+                        best = (base, len);
+                    }
+                }
+                if best.1 >= carve * 2 {
+                    let hmb_phys = ((best.0 + best.1 - carve) / 4096) * 4096;
+                    // Collision guard: our DMA pages must not sit in the carve.
+                    let qp = crate::limine::va_to_phys(p.asq as u64);
+                    let ip = crate::limine::va_to_phys(ident as u64);
+                    let hit = |x: u64| x >= hmb_phys && x < hmb_phys + carve;
+                    if !hit(qp) && !hit(ip) {
+                        // The descriptor list lives in the carve's first
+                        // page (the drive reads it once at enable; the
+                        // region itself starts 4096 bytes in).
+                        let dv = (hmb_phys + crate::limine::hhdm_offset()) as usize;
+                        let daddr = hmb_phys + 4096;
+                        let dsize = ((carve - 4096) / 4096) as u32;
+                        for i in 0..16usize {
+                            unsafe { core::ptr::write_volatile((dv + i) as *mut u8, 0) };
+                        }
+                        for (i, b) in daddr.to_le_bytes().iter().enumerate() {
+                            unsafe { core::ptr::write_volatile((dv + i) as *mut u8, *b) };
+                        }
+                        for (i, b) in dsize.to_le_bytes().iter().enumerate() {
+                            unsafe { core::ptr::write_volatile((dv + 8 + i) as *mut u8, *b) };
+                        }
+                        let mut sqe = [0u8; 64];
+                        sqe[0] = 0x09; // Set-Features (admin)
+                        sqe[2..4].copy_from_slice(&5u16.to_le_bytes()); // CID 5
+                        sqe[40..44].copy_from_slice(&0x0Du32.to_le_bytes()); // FID = HMB
+                        sqe[44..48].copy_from_slice(&1u32.to_le_bytes()); // CDW11: enable
+                        sqe[48..52].copy_from_slice(&dsize.to_le_bytes()); // CDW12: HSIZE (4K units)
+                        sqe[52..56].copy_from_slice(&(hmb_phys as u32).to_le_bytes()); // CDW13: desc list lo
+                        sqe[56..60].copy_from_slice(&((hmb_phys >> 32) as u32).to_le_bytes()); // CDW14: desc list hi
+                        sqe[60..64].copy_from_slice(&1u32.to_le_bytes()); // CDW15: 1 descriptor
+                        submit(bar, asq, 2, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
+                        let dw3 = match wait_cqe(bar, acq, 2, 1, cq0_hd, ADMIN_QSIZE as usize) {
+                            Some(v) => v,
+                            None => {
+                                uart.write_str("NVME: HMB CQE timeout\n");
+                                0xFFFF_FFFF
+                            }
+                        };
+                        let st = dw3 >> 17 & 0x7FFF;
+                        hmb_done = dw3 != 0xFFFF_FFFF && st == 0;
+                        uart.write_str("NVME HMB: hmpre=");
+                        write_hex(&mut uart, hmpre);
+                        uart.write_str(" carve=");
+                        write_hex(&mut uart, (carve / (1024 * 1024)) as u32);
+                        uart.write_str("MB status=");
+                        write_hex(&mut uart, dw3);
+                        uart.write_str("\n");
+                    } else {
+                        uart.write_str("NVME HMB: carve collides with DMA pages, skipped\n");
+                    }
+                } else {
+                    uart.write_str("NVME HMB: no region large enough, skipped\n");
+                }
+            }
+        }
+    }
+    let _ = hmb_done;
+
     // ---- I/O queues: CQ1 then SQ1 ----
     let mut sqe = [0u8; 64];
     sqe[0] = 0x05; // Create IOCQ
@@ -699,8 +804,8 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[40..44].copy_from_slice(&cdw10.to_le_bytes()); // CQID[15:0] | QSIZE0[31:16]
     sqe[44..46].copy_from_slice(&3u16.to_le_bytes()); // flags: PC + IEN
     sqe[46..48].copy_from_slice(&0u16.to_le_bytes()); // IRQ vector = 0
-    submit(bar, asq, 2, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
-    let dw3 = match wait_cqe(bar, acq, 2, 1, cq0_hd, ADMIN_QSIZE as usize) {
+    submit(bar, asq, 3, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
+    let dw3 = match wait_cqe(bar, acq, 3, 1, cq0_hd, ADMIN_QSIZE as usize) {
         Some(v) => v,
         None => {
             uart.write_str("NVME: IOCQ create timeout\n");
@@ -735,8 +840,8 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[40..44].copy_from_slice(&cdw10.to_le_bytes()); // SQID[15:0] | QSIZE0[31:16]
     sqe[44..46].copy_from_slice(&1u16.to_le_bytes()); // SQ_FLAGS: PC
     sqe[46..48].copy_from_slice(&1u16.to_le_bytes()); // CQID = 1
-    submit(bar, asq, 3, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
-    let dw3 = match wait_cqe(bar, acq, 3, 1, cq0_hd, ADMIN_QSIZE as usize) {
+    submit(bar, asq, 4, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
+    let dw3 = match wait_cqe(bar, acq, 4, 1, cq0_hd, ADMIN_QSIZE as usize) {
         Some(v) => v,
         None => {
             uart.write_str("NVME: IOSQ create timeout\n");

@@ -2072,6 +2072,14 @@ static CPU_COUNT: core::sync::atomic::AtomicUsize =
 static SCRATCH_START: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+/// The DMA-truth probe's verdict (set in the NVMe phase): true when a
+/// poisoned DMA page received the real GPT header on a fresh read —
+/// the driver's transfers genuinely move bytes. The persist is gated
+/// on this: without it, every verify in this driver could be stale-
+/// RAM theater across warm reboots.
+static DMA_REAL: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 /// The persistence buffer: a live omni-tick segment (magic, version,
 /// record size, count, 32-byte records, CRC trailer — `push` publishes
 /// count and trailer on every append), flushed to the scratch
@@ -3805,6 +3813,7 @@ fn loopback_demo(
                     let mut pr = [0u8; 512];
                     let rd_ok = session.read_lba(1, &mut pr).is_ok();
                     let dma_real = rd_ok && pr[0..8] == *b"EFI PART";
+                    DMA_REAL.store(dma_real, core::sync::atomic::Ordering::Relaxed);
                     cmos::write_breadcrumb(&mut ports, 0x8A, u8::from(rd_ok));
                     cmos::write_breadcrumb(&mut ports, 0x89, if dma_real { 1 } else { 2 });
                     let wce = session.set_write_cache_off();
@@ -4572,7 +4581,12 @@ fn loopback_demo(
         );
         let scratch = SCRATCH_START.load(core::sync::atomic::Ordering::Relaxed);
         let sectors = 4096 / 512;
-        if sectors > 0 && scratch > 0 {
+        if !DMA_REAL.load(core::sync::atomic::Ordering::Relaxed) {
+            // The DMA-truth probe said the driver's reads never moved
+            // a byte: no persist can be trusted, so the run ends with
+            // 0xBC instead of the B6..B8 ladder. 0xBC = DMA vacuous.
+            wdt_diag(&mut ports, 0xBC);
+        } else if sectors > 0 && scratch > 0 {
             // 0xB6 = flush gate passed (scratch known, flush entered).
             wdt_diag(&mut ports, 0xB6);
             // SAFETY: read-only view of the sealed segment (header +
