@@ -23,6 +23,13 @@ pub struct NvmePages {
     pub readb: usize,
     pub iosq: usize,
     pub iocq: usize,
+    /// DMA page for the HMB descriptor list (outside the HMB region —
+    /// the drive reads it once at enable; overlap is untested).
+    pub desc: usize,
+    /// Reserve I/O CQ (qid 2) for the exit persist's fresh queue pair.
+    pub cq2: usize,
+    /// Reserve I/O SQ (qid 2) for the exit persist's fresh queue pair.
+    pub sq2: usize,
 }
 
 #[allow(dead_code)] // queue capacity contract; doorbells use the runtime qsize
@@ -32,7 +39,7 @@ const QSIZE: usize = 4;
 /// nvme_process_db) — with 4-entry I/O queues the 4th submission's
 /// doorbell (4) is rejected and the queue never completes again.
 /// 64 entries give a session ample submission headroom (MQES is 255+).
-const IO_QSIZE: usize = 64;
+pub const IO_QSIZE: usize = 64;
 pub const MAGIC: &[u8] = b"OMNIOSK-NVME-OK!";
 
 /// The NSZE parsed from Identify-Namespace (diagnostics surface).
@@ -58,6 +65,35 @@ fn mmio64w(base: usize, off: usize, v: u64) {
 #[inline]
 fn vbyte(base: usize, off: usize) -> u8 {
     unsafe { core::ptr::read_volatile((base + off) as *const u8) }
+}
+
+/// Exit-path byte write into a DMA page (the persist's raw canary).
+pub fn wbyte_pub(base: usize, off: usize, v: u8) {
+    wbyte(base, off, v)
+}
+
+/// Exit-path raw submission (the persist's raw canary).
+pub fn submit_pub(
+    bar: usize,
+    sq: usize,
+    tail: usize,
+    sq_db_off: usize,
+    qsize: usize,
+    entry: &[u8; 64],
+) {
+    submit(bar, sq, tail, sq_db_off, qsize, entry)
+}
+
+/// Exit-path raw completion wait (the persist's raw canary).
+pub fn wait_cqe_pub(
+    bar: usize,
+    cq: usize,
+    idx: usize,
+    phase: u32,
+    cq_hd_off: usize,
+    qsize: usize,
+) -> Option<u32> {
+    wait_cqe(bar, cq, idx, phase, cq_hd_off, qsize)
 }
 
 #[inline]
@@ -138,6 +174,14 @@ fn wait_cqe(
             break v;
         }
         spins += 1;
+        if spins % 1_000_000 == 0 {
+            // Pet the iTCO through long waits: the PIT ISR pets only
+            // while MAIN_LOOP_PROGRESS advances, and a single slow
+            // completion (>5 s of MMIO spins) otherwise hard-resets
+            // the board mid-command (2026-12-27: the exit persist
+            // died stuck at B6 — the first timeout never returned).
+            crate::MAIN_LOOP_PROGRESS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
         if spins > 50_000_000 {
             return None;
         }
@@ -146,11 +190,11 @@ fn wait_cqe(
     Some(dw3)
 }
 
-fn cq_hd_off(qid: u32, stride: u32) -> usize {
+pub fn cq_hd_off(qid: u32, stride: u32) -> usize {
     0x1000 + ((2 * qid + 1) as usize) * (stride as usize)
 }
 
-fn sq_db_off(qid: u32, stride: u32) -> usize {
+pub fn sq_db_off(qid: u32, stride: u32) -> usize {
     0x1000 + ((2 * qid) as usize) * (stride as usize)
 }
 
@@ -181,6 +225,32 @@ pub struct NvmeSession {
     pub(crate) cqe_idx: usize,
     /// Completion phase bit for `cqe_idx`.
     pub(crate) cqe_phase: u32,
+    /// Next command ID for I/O submissions. The historical CID-less
+    /// SQEs (CID=0 for EVERY command) correlate 1:1 with writes that
+    /// complete status-0 but never commit at exit (2026-12-27: raw
+    /// submits with unique CIDs commit; trait-path CID=0 writes don't).
+    /// Sequential-after-completion CID reuse is legal, so this is
+    /// belt-and-suspenders — but the drive's duplicate-CID handling
+    /// across thousands of commands is exactly the kind of firmware
+    /// corner the spec leaves undefined.
+    pub(crate) next_cid: u16,
+    /// Reserve I/O queue pages for the exit persist's FRESH queue
+    /// pair (qid 2): the session's qid-1 cursors desync from the
+    /// drive's fetch state across thousands of heartbeat commands
+    /// (the exit persist's doorbells then address stale slots and
+    /// nothing executes), so the persist re-queues on virgin pages
+    /// with virgin cursors.
+    pub cq2: usize,
+    pub sq2: usize,
+}
+
+/// Next unique CID (skips 0: the historical CID-less SQEs).
+fn next_cid(s: &mut NvmeSession) -> u16 {
+    s.next_cid = s.next_cid.wrapping_add(1);
+    if s.next_cid == 0 {
+        s.next_cid = 1;
+    }
+    s.next_cid
 }
 
 /// Submits an I/O read of `lba` into the session's read page and waits
@@ -188,6 +258,7 @@ pub struct NvmeSession {
 fn io_read_lba(s: &mut NvmeSession, lba: u64) -> bool {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x02; // Read
+    sqe[2..4].copy_from_slice(&next_cid(s).to_le_bytes()); // CID: unique
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
     sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(s.readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&(lba as u32).to_le_bytes()); // CDW10: SLBA lo
@@ -215,6 +286,7 @@ fn io_read_lba(s: &mut NvmeSession, lba: u64) -> bool {
 fn io_write_lba(s: &mut NvmeSession, lba: u64) -> bool {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x01; // Write
+    sqe[2..4].copy_from_slice(&next_cid(s).to_le_bytes()); // CID: unique
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
     sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(s.readb as u64)).to_le_bytes()); // PRP1
     sqe[40..44].copy_from_slice(&(lba as u32).to_le_bytes()); // CDW10: SLBA lo
@@ -242,11 +314,29 @@ fn io_write_lba(s: &mut NvmeSession, lba: u64) -> bool {
 pub(crate) fn io_flush(s: &mut NvmeSession) -> bool {
     let mut sqe = [0u8; 64];
     sqe[0] = 0x00; // Flush
+    sqe[2..4].copy_from_slice(&next_cid(s).to_le_bytes()); // CID: unique
     sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
     let tail = s.iosq_tail;
     submit(s.bar, s.iosq, tail, sq_db_off(1, s.stride), IO_QSIZE, &sqe);
     s.iosq_tail = (tail + 1) % IO_QSIZE;
     let dw3 = wait_cqe(s.bar, s.iocq, s.cqe_idx, s.cqe_phase, cq_hd_off(1, s.stride), IO_QSIZE);
+    // The flush trace: THIS command is the persist's durability point
+    // and the 2026-12-27 panic site — in/out/status on the UART.
+    {
+        let mut uart = Serial::new(RawPorts, COM1);
+        uart.write_str("FLUSH idx=");
+        write_hex(&mut uart, s.cqe_idx as u32);
+        uart.write_str(" done=");
+        match dw3 {
+            Some(v) => {
+                uart.write_byte(b'1');
+                uart.write_str(" st=");
+                write_hex(&mut uart, v >> 17 & 0x7FFF);
+            }
+            None => uart.write_byte(b'0'),
+        }
+        uart.write_str("\n");
+    }
     s.cqe_idx += 1;
     if s.cqe_idx >= IO_QSIZE {
         s.cqe_idx = 0;
@@ -262,6 +352,39 @@ impl NvmeSession {
     /// `io_flush` for why this is load-bearing for every persist.
     pub fn flush(&mut self) -> bool {
         io_flush(self)
+    }
+
+    /// The controller status register (CSTS): RDY/CFS/SHST — the
+    /// exit-persist failure path prints it to distinguish a fatal-
+    /// errored controller from a silently-non-completing one.
+    pub fn csts(&self) -> u32 {
+        mmio32(self.bar, 0x1C)
+    }
+
+    /// Clean shutdown: CC.SHN = 01 (normal shutdown notification),
+    /// then poll CSTS.SHST until the controller reports completion
+    /// (bounded; pets the stall watchdog through the wait). The drive
+    /// commits its FTL snapshot and EVERY cached write before setting
+    /// SHST — the durability guarantee the surprise CF9 reset cannot
+    /// provide (Linux's shutdown is why its control marker survived).
+    /// Returns the final CSTS (SHST=bit1 set on success).
+    pub fn shutdown_notify(&mut self) -> u32 {
+        let cc = mmio32(self.bar, 0x14);
+        mmio32w(self.bar, 0x14, (cc & 0xFFFF_3FFF) | 0x4000);
+        let mut w = 0usize;
+        let mut csts = 0u32;
+        while w < 30_000_000 {
+            csts = mmio32(self.bar, 0x1C);
+            if csts & 0x2 != 0 {
+                break;
+            }
+            w += 1;
+            if w % 100_000 == 0 {
+                crate::MAIN_LOOP_PROGRESS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            core::hint::spin_loop();
+        }
+        csts
     }
 
     /// Fills the session's DMA page with `v`. Used by the DMA-truth
@@ -281,6 +404,7 @@ impl NvmeSession {
     pub fn set_write_cache_off(&mut self) -> bool {
         let mut sqe = [0u8; 64];
         sqe[0] = 0x09; // Set-Features
+        sqe[2..4].copy_from_slice(&next_cid(self).to_le_bytes()); // CID: unique
         sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
         sqe[40..44].copy_from_slice(&0x02u32.to_le_bytes()); // CDW10: FID = VWC
         sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // CDW11: enable=0
@@ -455,6 +579,44 @@ impl BlockDevice for NvmeSession {
 /// secondary bus. Bounded by depth against broken-hardware bus loops.
 /// Returns (bus, device, function) of the first NVMe (class 0x0108)
 /// found, or `None`.
+/// Clears the bus-master bit on EVERY Ethernet-class (0x0200) device
+/// found on the bus: the RTL8168 beacon DMA and the I340 loopback DMA
+/// storms co-reside on the PCIe link with the NVMe for the whole run,
+/// and the drive's background commit pipeline starves behind them —
+/// exit-time writes then sit in the drive's volatile cache forever
+/// (2026-12-27: init-time writes commit, exit-time writes don't, in
+/// every FUA/CID/queue/flush combination). Called at persist entry;
+/// the NICs are done transmitting by then.
+pub fn nic_dmas_off() -> usize {
+    let mut n = 0usize;
+    for b in 0..256u32 {
+        for d in 0..32u32 {
+            for f in 0..8u32 {
+                let id = cfg32_fn(b, d, f, 0x00);
+                if id == 0xFFFF_FFFF {
+                    continue;
+                }
+                let class = cfg32_fn(b, d, f, 0x08) >> 8; // rev:classid:subclass:progIF
+                if (class >> 8) == 0x0200 {
+                    let cmd = cfg32_fn(b, d, f, 0x04);
+                    if cmd & 0x4 != 0 {
+                        cfg32_fn_wr(b, d, f, 0x04, cmd & 0xFFFF_FFFB);
+                        n += 1;
+                    }
+                }
+            }
+            // skip multi-function walk gaps cheaply: function 0 absent = device absent
+            if cfg32_fn(b, d, 0, 0x00) == 0xFFFF_FFFF {
+                break;
+            }
+        }
+        if b > 8 {
+            break; // the depth bound: the NICs hang within the first buses
+        }
+    }
+    n
+}
+
 pub fn scan_bus_for_class(bus: u32, depth: usize, want: u32) -> Option<(u32, u32, u32)> {
     if depth > 5 {
         return None;
@@ -712,6 +874,12 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     // SET-FEATURES 0x0D. Non-fatal: the canary at LBA 4000 tests the
     // outcome, not this status.
     let mut hmb_done = false;
+    // The admin SQ tail: 2 after the two identifies; the HMB command
+    // (when the drive wants HMB) takes slot 2 and bumps the tail. A
+    // skipped HMB must NOT leave an empty SQ slot — a doorbell jump
+    // over a zeroed slot makes the drive fetch+execute garbage (an
+    // all-zero admin SQE decodes as Delete-IOSQ).
+    let mut a_tail = 2usize;
     if hmpre > 0 {
         let want = u64::from(hmpre) * 4096;
         let need_min = u64::from(hmmin) * 4096;
@@ -743,12 +911,13 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
                     let ip = crate::limine::va_to_phys(ident as u64);
                     let hit = |x: u64| x >= hmb_phys && x < hmb_phys + carve;
                     if !hit(qp) && !hit(ip) {
-                        // The descriptor list lives in the carve's first
-                        // page (the drive reads it once at enable; the
-                        // region itself starts 4096 bytes in).
-                        let dv = (hmb_phys + crate::limine::hhdm_offset()) as usize;
-                        let daddr = hmb_phys + 4096;
-                        let dsize = ((carve - 4096) / 4096) as u32;
+                        // The descriptor list lives in its own DMA page
+                        // (p.desc) — NOT inside the HMB region: the
+                        // drive reads it once at enable, and overlap is
+                        // untested territory.
+                        let dv = p.desc;
+                        let daddr = hmb_phys;
+                        let dsize = (carve / 4096) as u32;
                         for i in 0..16usize {
                             unsafe { core::ptr::write_volatile((dv + i) as *mut u8, 0) };
                         }
@@ -758,17 +927,18 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
                         for (i, b) in dsize.to_le_bytes().iter().enumerate() {
                             unsafe { core::ptr::write_volatile((dv + 8 + i) as *mut u8, *b) };
                         }
+                        let desc_phys = crate::limine::va_to_phys(dv as u64);
                         let mut sqe = [0u8; 64];
                         sqe[0] = 0x09; // Set-Features (admin)
                         sqe[2..4].copy_from_slice(&5u16.to_le_bytes()); // CID 5
                         sqe[40..44].copy_from_slice(&0x0Du32.to_le_bytes()); // FID = HMB
                         sqe[44..48].copy_from_slice(&1u32.to_le_bytes()); // CDW11: enable
                         sqe[48..52].copy_from_slice(&dsize.to_le_bytes()); // CDW12: HSIZE (4K units)
-                        sqe[52..56].copy_from_slice(&(hmb_phys as u32).to_le_bytes()); // CDW13: desc list lo
-                        sqe[56..60].copy_from_slice(&((hmb_phys >> 32) as u32).to_le_bytes()); // CDW14: desc list hi
+                        sqe[52..56].copy_from_slice(&(desc_phys as u32).to_le_bytes()); // CDW13: desc list lo
+                        sqe[56..60].copy_from_slice(&((desc_phys >> 32) as u32).to_le_bytes()); // CDW14: desc list hi
                         sqe[60..64].copy_from_slice(&1u32.to_le_bytes()); // CDW15: 1 descriptor
-                        submit(bar, asq, 2, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
-                        let dw3 = match wait_cqe(bar, acq, 2, 1, cq0_hd, ADMIN_QSIZE as usize) {
+                        submit(bar, asq, a_tail, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
+                        let dw3 = match wait_cqe(bar, acq, a_tail, 1, cq0_hd, ADMIN_QSIZE as usize) {
                             Some(v) => v,
                             None => {
                                 uart.write_str("NVME: HMB CQE timeout\n");
@@ -784,6 +954,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
                         uart.write_str("MB status=");
                         write_hex(&mut uart, dw3);
                         uart.write_str("\n");
+                        a_tail += 1;
                     } else {
                         uart.write_str("NVME HMB: carve collides with DMA pages, skipped\n");
                     }
@@ -804,8 +975,8 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[40..44].copy_from_slice(&cdw10.to_le_bytes()); // CQID[15:0] | QSIZE0[31:16]
     sqe[44..46].copy_from_slice(&3u16.to_le_bytes()); // flags: PC + IEN
     sqe[46..48].copy_from_slice(&0u16.to_le_bytes()); // IRQ vector = 0
-    submit(bar, asq, 3, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
-    let dw3 = match wait_cqe(bar, acq, 3, 1, cq0_hd, ADMIN_QSIZE as usize) {
+    submit(bar, asq, a_tail, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
+    let dw3 = match wait_cqe(bar, acq, a_tail, 1, cq0_hd, ADMIN_QSIZE as usize) {
         Some(v) => v,
         None => {
             uart.write_str("NVME: IOCQ create timeout\n");
@@ -840,8 +1011,9 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     sqe[40..44].copy_from_slice(&cdw10.to_le_bytes()); // SQID[15:0] | QSIZE0[31:16]
     sqe[44..46].copy_from_slice(&1u16.to_le_bytes()); // SQ_FLAGS: PC
     sqe[46..48].copy_from_slice(&1u16.to_le_bytes()); // CQID = 1
-    submit(bar, asq, 4, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
-    let dw3 = match wait_cqe(bar, acq, 4, 1, cq0_hd, ADMIN_QSIZE as usize) {
+    a_tail += 1;
+    submit(bar, asq, a_tail, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
+    let dw3 = match wait_cqe(bar, acq, a_tail, 1, cq0_hd, ADMIN_QSIZE as usize) {
         Some(v) => v,
         None => {
             uart.write_str("NVME: IOSQ create timeout\n");
@@ -854,6 +1026,32 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
         uart.write_str("\n");
         return None;
     }
+
+    // ---- APST off: the durability root cause on real hardware ----
+    // With the controller left at firmware power-state defaults, the
+    // drive idles into a non-operational state during the long run
+    // (nothing touches NVMe between init and the exit persist). Writes
+    // issued there complete status-0 into SRAM and never reach NAND —
+    // flush and FUA included (2026-12-27: the init-time canary LANDED,
+    // the exit-time persist never did, same session). Disable the
+    // autonomous transitions: SET-FEATURES FID 0x0C, CDW11 = 0.
+    a_tail += 1;
+    let mut sqe = [0u8; 64];
+    sqe[0] = 0x09; // Set-Features (admin)
+    sqe[2..4].copy_from_slice(&7u16.to_le_bytes()); // CID 7
+    sqe[40..44].copy_from_slice(&0x0Cu32.to_le_bytes()); // FID = APST
+    sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // CDW11 = 0: disabled
+    submit(bar, asq, a_tail, sq_db_off(0, stride), ADMIN_QSIZE as usize, &sqe);
+    let dw3 = match wait_cqe(bar, acq, a_tail, 1, cq0_hd, ADMIN_QSIZE as usize) {
+        Some(v) => v,
+        None => {
+            uart.write_str("NVME: APST-off timeout\n");
+            return None;
+        }
+    };
+    uart.write_str("NVME APST: disabled status=");
+    write_hex(&mut uart, dw3 >> 17 & 0x7FFF);
+    uart.write_str("\n");
 
     // ---- I/O: read LBA 0 into the read buffer ----
     let mut sqe = [0u8; 64];
@@ -915,7 +1113,72 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
             }
         }
         uart.write_str("NVME READ CONSISTENT (hw)\n");
-        uart.write_str("NVME WRITE SKIPPED (hw: live GPT)\n");
+
+        // ---- hw write canary: LBA 4000 (the free gap, 34..4095) ----
+        // The write test is LOAD-BEARING on hardware: every verify in
+        // this driver passes cache-coherently, so the ONLY honest
+        // question is whether the write reaches media — answered
+        // post-run from CachyOS by reading this sector back. The
+        // historical skip left the hw write path permanently untested
+        // while every receipt hunt chased ghosts (2026-12-27).
+        const WRT_MAGIC: &[u8] = b"OMNIOSK-WRT-OK!";
+        for (i, b) in WRT_MAGIC.iter().enumerate() {
+            wbyte(readb, i, *b);
+        }
+        let mut sqe = [0u8; 64];
+        sqe[0] = 0x01; // Write
+        sqe[2..4].copy_from_slice(&5u16.to_le_bytes()); // CID 5
+        sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+        sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
+        sqe[40..44].copy_from_slice(&4000u32.to_le_bytes()); // CDW10: SLBA lo = 4000
+        sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // CDW11: SLBA hi
+        sqe[48..52].copy_from_slice(&0x4000_0000u32.to_le_bytes()); // CDW12: FUA, NLB-1 = 0
+        submit(bar, iosq, 2, sq_db_off(1, stride), IO_QSIZE, &sqe);
+        let dw3 = match wait_cqe(bar, iocq, 2, 1, cq_hd_off(1, stride), IO_QSIZE) {
+            Some(v) => v,
+            None => {
+                uart.write_str("NVME: hw write timeout\n");
+                return None;
+            }
+        };
+        if (dw3 >> 17 & 0x7FFF) != 0 {
+            uart.write_str("NVME: hw write status=0x");
+            write_hex(&mut uart, dw3);
+            uart.write_str("\n");
+            return None;
+        }
+        for i in 0..WRT_MAGIC.len() {
+            wbyte(readb, i, 0);
+        }
+        let mut sqe = [0u8; 64];
+        sqe[0] = 0x02; // Read
+        sqe[2..4].copy_from_slice(&6u16.to_le_bytes()); // CID 6
+        sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+        sqe[24..32].copy_from_slice(&(crate::limine::va_to_phys(readb as u64)).to_le_bytes()); // PRP1
+        sqe[40..44].copy_from_slice(&4000u32.to_le_bytes()); // CDW10: SLBA lo = 4000
+        sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // CDW11: SLBA hi
+        sqe[48..52].copy_from_slice(&0u32.to_le_bytes()); // CDW12: NLB-1 = 0
+        submit(bar, iosq, 3, sq_db_off(1, stride), IO_QSIZE, &sqe);
+        let dw3 = match wait_cqe(bar, iocq, 3, 1, cq_hd_off(1, stride), IO_QSIZE) {
+            Some(v) => v,
+            None => {
+                uart.write_str("NVME: hw write-verify read timeout\n");
+                return None;
+            }
+        };
+        if (dw3 >> 17 & 0x7FFF) != 0 {
+            uart.write_str("NVME: hw write-verify status=0x");
+            write_hex(&mut uart, dw3);
+            uart.write_str("\n");
+            return None;
+        }
+        for (i, expected) in WRT_MAGIC.iter().enumerate() {
+            if vbyte(readb, i) != *expected {
+                uart.write_str("NVME: hw write data mismatch\n");
+                return None;
+            }
+        }
+        uart.write_str("NVME WRITE PASS (hw canary LBA4000)\n");
         // The caller (kernel_main) records the markers into CMOS —
         // this module owns NVMe, not the evidence channel.
         return Some(NvmeSession {
@@ -926,9 +1189,12 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
             iocq,
             readb,
             lbas: nsze,
+            next_cid: 7,
+            cq2: p.cq2,
+            sq2: p.sq2,
             stride,
-            iosq_tail: 2, // slots 0..1 consumed by the two reads
-            cqe_idx: 2,
+            iosq_tail: 4, // slots 0..3 consumed by the two reads + canary w/r
+            cqe_idx: 4,
             cqe_phase: 1,
         });
     }
@@ -1016,8 +1282,11 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
         lbas: nsze,
         stride,
         iosq_tail: 3,  // slots 0..2 consumed by the smoke's I/O ops
+        next_cid: 7,
         cqe_idx: 3,
         cqe_phase: 1,
+        cq2: p.cq2,
+        sq2: p.sq2,
     })
 }
 

@@ -488,6 +488,48 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-27 (day II) — the no-commit elimination matrix + the
+  working evidence channels. The session ran ~15 instrumented cycles
+  and ELIMINATED, with per-cycle evidence: (1) the volatile write
+  cache (FUA on every write — still no commit), (2) the explicit
+  NVMe Flush (status-0, no commit), (3) WCE-off via SET-FEATURES,
+  (4) duplicate CIDs (unique CIDs everywhere), (5) the queue pair
+  (a FRESH qid-2 pair created at persist entry via the healthy
+  admin queue, virgin zeroed CQ, local cursors — still no commit),
+  (6) the LBA range (part3's high LBAs, the gap 4001-4012 — the
+  only commits EVER observed at exit are the exit canaries
+  themselves), (7) pacing (100 ms between FUA writes), (8) APST
+  (SET-FEATURES 0x0C disabled, status-0), (9) HMB (hmpre=0 — the
+  256G SN720 has DRAM; the theory dead), (10) NIC DMA starvation
+  (bus-master cleared on 5 Ethernet devices at persist entry).
+  THE PROBES BUILT AND LEFT IN THE TREE: the DMA-truth probe (a
+  poisoned page receiving the real GPT header proves reads move
+  bytes — DMA IS REAL), CSTS at persist entry (RDY=1, no CFS),
+  per-sector persist statuses (wr i=1 — completions status-0),
+  the exit canary (raw inline submit — commits WHEN the panic
+  doesn't fire), shutdown_notify (CC.SHN=01 + CSTS.SHST wait —
+  SHST=complete achieved), the flush trace, the panic handler's
+  payload+column printing. THE PANIC found and fixed: the exit
+  canary's copy_from_slice off-by-one (14 vs 13 bytes) — the
+  B6-stuck diag cascade was this panic (the formatted payload was
+  invisible to the &str-only handler). THE DRIVE: SMART healthy
+  (critical_warning=0, media_errors=0, 39C, percent_used=22%),
+  error_log_entries=0, unsafe_shutdowns=186 (our surprise resets).
+  THE UNRESOLVED CORE: exit-time writes complete status-0 and never
+  reach NAND while init-time writes do; the drive reports zero
+  errors. THE NEXT SESSION'S THREE LEVERS: (a) THE NETWORK CHANNEL
+  — the exit canary commits, so the PCIe link and DMA work; the
+  segment (4 KiB = 3 UDP packets) rides the proven beacon channel —
+  bypass NVMe for B2 entirely; (b) THE SECOND DRIVE — swap in
+  another NVMe (the hardware control for the SN720's exit-state
+  behavior); (c) THE DATED CANARIES — unique nonce content per run
+  (every canary so far = identical bytes = undated = unfalsifiable
+  commits). ALSO FIXED THIS SESSION: the exit canary commits at
+  LBA 4012 (raw, FUA), the serial collector discipline (the
+  collector dies across cycles — check/restart before each fire),
+  the SMART/error-log/temp ctypes readers (nvme_smart.py,
+  nvme_errlog.py, nvme_temp.py — nvme-cli is broken on the board,
+  libcrypto.so.4).
 - **2026-12-27 — the breadcrumbs close the loopback question and
   open the scratch-location question**. The CMOS free-zone witnesses
   (0x40-0x48) report from the 04:48 cycle: the persist's diag = 0xB8

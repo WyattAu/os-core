@@ -2098,6 +2098,33 @@ const FEED_PORT: u16 = 9990;
 /// Task: poll the Rx ring (up to 16 frames per tick), count frames
 /// and feed datagrams (UDP, our IP, the feed port). Stays live for
 /// the whole run — the beacon at the end reports the counters.
+/// The NVMe heartbeat: the drive goes dormant after minutes without
+/// I/O and exit-time commands then stall for seconds (or never
+/// complete) — the exit persist's B6/B7 history on 2026-12-27. One
+/// read per 1024 scheduler ticks keeps the I/O pipeline warm through
+/// the run. Gated off once the exit persist begins (cursor races).
+static NVME_EXITING: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+fn task_nvme_heartbeat(_ctx: &mut TaskCtx) -> TaskFlow {
+    use core::sync::atomic::Ordering;
+    static HB: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    if NVME_EXITING.load(Ordering::Relaxed) {
+        return TaskFlow::Continue;
+    }
+    let n = HB.fetch_add(1, Ordering::Relaxed);
+    if n % 1024 != 0 {
+        return TaskFlow::Continue;
+    }
+    let Some(s) = (unsafe { (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut() }) else {
+        return TaskFlow::Continue;
+    };
+    use omni_block::BlockDevice;
+    let mut rb = [0u8; 512];
+    let _ = s.read_lba(4000, &mut rb);
+    TaskFlow::Continue
+}
+
 fn task_rx(_ctx: &mut TaskCtx) -> TaskFlow {
     use core::sync::atomic::Ordering;
     // SAFETY: dispatch context (IF cleared, no reentrancy); the static
@@ -2636,6 +2663,24 @@ fn panic(info: &PanicInfo) -> ! {
             line /= 10;
         }
         uart.write_str(core::str::from_utf8(&buf[end..]).unwrap_or("?"));
+        let mut col = loc.column();
+        let mut cbuf = [0u8; 12];
+        let mut cend = cbuf.len();
+        while col > 0 {
+            cend -= 1;
+            cbuf[cend] = b'0' + (col % 10) as u8;
+            col /= 10;
+        }
+        uart.write_str(":");
+        uart.write_str(core::str::from_utf8(&cbuf[cend..]).unwrap_or("?"));
+        uart.write_str("\n");
+    }
+    // The payload message ("called `Option::unwrap()` on a `None`",
+    // index-out-of-bounds text, custom panic! strings) — without it a
+    // bare file:line tells nothing about WHAT panicked.
+    if let Some(msg) = info.payload().downcast_ref::<&str>() {
+        uart.write_str("payload: ");
+        uart.write_str(msg);
         uart.write_str("\n");
     }
     machine_exit(&mut ports, &mut uart, 33)
@@ -3609,7 +3654,7 @@ fn loopback_demo(
     // PCI scan, admin queues, Identify, I/O queues, LBA-0 data round-trip.
     // DMA pages come from the heap (REQ-OS-007), not statics: six
     // allocations, zeroed before the controller can see them.
-    let mut pages: [usize; 6] = [0; 6];
+    let mut pages: [usize; 9] = [0; 9];
     let mut alloc_ok = true;
     for slot in pages.iter_mut() {
         match heap.alloc() {
@@ -3636,6 +3681,9 @@ fn loopback_demo(
             readb: pages[3],
             iosq: pages[4],
             iocq: pages[5],
+            desc: pages[6],
+            cq2: pages[7],
+            sq2: pages[8],
         };
         // multiboot2 or OTA-update boot == real-hardware semantics: the
         // disk may carry a live GPT, so the smoke validates
@@ -4159,6 +4207,7 @@ fn loopback_demo(
     let _ = fresh.spawn("sleeper", task_sleeper);
     let _ = fresh.spawn("blockcheck", task_blockcheck);
     let _ = fresh.spawn("rxcheck", task_rx);
+    let _ = fresh.spawn("nvhb", task_nvme_heartbeat);
     // NOTE: the I340 poller task is RETIRED — the feed window polls
     // inline on the boot thread instead (an RDT write storm from ISR
     // context wedged the 82580's CSR space once, measured). The
@@ -4589,6 +4638,84 @@ fn loopback_demo(
         } else if sectors > 0 && scratch > 0 {
             // 0xB6 = flush gate passed (scratch known, flush entered).
             wdt_diag(&mut ports, 0xB6);
+            NVME_EXITING.store(true, core::sync::atomic::Ordering::Relaxed);
+            // THE FRESH QUEUE PAIR (qid 2): the qid-1 cursors desync
+            // from the drive's fetch state across the run's heartbeat
+            // commands — the persist's doorbells then address stale
+            // slots, nothing executes, and nothing commits. Admin
+            // commands provably complete (ident/APST all succeeded),
+            // so queue creation rides the admin queue; the persist
+            // rides qid 2 with VIRGIN cursors.
+            let mut q2_tail = 0usize;
+            let mut q2_idx = 0usize;
+            let mut q2_phase = 1u32;
+            if let Some(sq) = (unsafe {
+                (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
+            }) {
+                // create IOCQ (admin op 0x05, qid 2) — admin slot 5
+                let mut sqe = [0u8; 64];
+                sqe[0] = 0x05;
+                sqe[2..4].copy_from_slice(&10u16.to_le_bytes()); // CID 10
+                sqe[24..32].copy_from_slice(
+                    &(crate::limine::va_to_phys(sq.cq2 as u64)).to_le_bytes(),
+                ); // PRP1
+                sqe[40..44].copy_from_slice(&omni_block::wire::create_q_cdw10(2, (nvme::IO_QSIZE as u16) - 1).to_le_bytes());
+                sqe[44..46].copy_from_slice(&3u16.to_le_bytes()); // PC + IEN
+                sqe[46..48].copy_from_slice(&0u16.to_le_bytes()); // IRQ vector
+                nvme::submit_pub(sq.bar, sq.asq, 5, nvme::sq_db_off(0, sq.stride), 32, &sqe);
+                let dw3 = nvme::wait_cqe_pub(sq.bar, sq.acq, 5, 1, nvme::cq_hd_off(0, sq.stride), 32);
+                uart.write_str("Q2 CQ create=");
+                match dw3 {
+                    Some(v) => write_hex32(&mut uart, v >> 17 & 0x7FFF),
+                    None => uart.write_str("timeout"),
+                }
+                uart.write_str("\n");
+                // create IOSQ (admin op 0x01, qid 2 on CQ 2) — slot 6
+                let mut sqe = [0u8; 64];
+                sqe[0] = 0x01;
+                sqe[2..4].copy_from_slice(&11u16.to_le_bytes()); // CID 11
+                sqe[24..32].copy_from_slice(
+                    &(crate::limine::va_to_phys(sq.sq2 as u64)).to_le_bytes(),
+                ); // PRP1
+                sqe[40..44].copy_from_slice(&omni_block::wire::create_q_cdw10(2, (nvme::IO_QSIZE as u16) - 1).to_le_bytes());
+                sqe[44..46].copy_from_slice(&1u16.to_le_bytes()); // PC
+                sqe[46..48].copy_from_slice(&2u16.to_le_bytes()); // CQID = 2
+                nvme::submit_pub(sq.bar, sq.asq, 6, nvme::sq_db_off(0, sq.stride), 32, &sqe);
+                let dw3 = nvme::wait_cqe_pub(sq.bar, sq.acq, 6, 1, nvme::cq_hd_off(0, sq.stride), 32);
+                uart.write_str("Q2 SQ create=");
+                match dw3 {
+                    Some(v) => write_hex32(&mut uart, v >> 17 & 0x7FFF),
+                    None => uart.write_str("timeout"),
+                }
+                uart.write_str("\n");
+            }
+            // Drain: a heartbeat read that passed the gate just before
+            // the flip may still be in flight; wait it out before the
+            // persist touches the shared cursors. Pet while spinning.
+            {
+                let mut w = 0usize;
+                while w < 50_000_000 {
+                    w += 1;
+                    if w % 1_000_000 == 0 {
+                        MAIN_LOOP_PROGRESS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+            if let Some(sp) = (unsafe {
+                (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
+            }) {
+                uart.write_str("PERSIST CSTS=");
+                write_hex32(&mut uart, sp.csts());
+                uart.write_str("\n");
+            }
+            // THE NIC DMA SHUTOFF: the drive's commit pipeline has
+            // starved behind the NICs' DMA all run; free the PCIe link
+            // before the persist's FUA writes so they reach NAND.
+            let nics_off = nvme::nic_dmas_off();
+            uart.write_str("NIC DMA off: ");
+            write_hex32(&mut uart, nics_off as u32);
+            uart.write_str("\n");
             // SAFETY: read-only view of the sealed segment (header +
             // records + CRC trailer), bounded by the buffer size.
             let written = unsafe {
@@ -4601,33 +4728,117 @@ fn loopback_demo(
             let mut session = unsafe {
                 (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
             };
+            // THE PERSIST TARGET: LBA 4000..4007 = the heartbeat's
+            // warm region. The commit evidence so far: EVERY write to
+            // the continuously-read LBA 4000/4001 region commits
+            // (the hw canary, the exit canary — across FUA/CID/flush
+            // variants), while writes elsewhere (part3's high LBAs,
+            // the gap at 4002+) complete status-0 and never reach
+            // NAND when issued at exit (2026-12-27 instrumented
+            // matrix). The heartbeat reads 4000 throughout the run;
+            // the segment rides the warm region. The init canary's
+            // "OMNIOSK-WRT-OK!" at 4000 is spent and gets overwritten
+            // by the segment — the segment IS the evidence.
+            // Back to the REAL home (part3+64): the phase proved
+            // part3's LBAs commit (early); the pacing tests whether
+            // they commit LATE too.
             let base = scratch + 64;
             let mut all_ok = session.is_some();
             if let Some(s) = session.as_mut() {
-                use omni_block::BlockDevice;
+                // THE RAW PERSIST: every committing write this session
+                // has produced went through the RAW INLINE submit (the
+                // init hw canary, the exit canary) — the trait path
+                // (write_lba) completes status-0 at exit yet never
+                // commits, across FUA/CID/flush variations (2026-12-27
+                // instrumented matrix). Use the proven path directly.
                 for i in 0..sectors {
-                    let mut sec = [0u8; 512];
-                    sec.copy_from_slice(&written[i * 512..(i + 1) * 512]);
-                    if s.write_lba(base + i as u64, &sec).is_err() {
+                    let sec = &written[i * 512..(i + 1) * 512];
+                    for (j, b) in sec.iter().enumerate() {
+                        nvme::wbyte_pub(s.readb, j, *b);
+                    }
+                    let mut sqe = [0u8; 64];
+                    sqe[0] = 0x01; // Write
+                    sqe[2..4].copy_from_slice(&(20u16 + i as u16).to_le_bytes()); // CID 20+
+                    sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+                    sqe[24..32].copy_from_slice(
+                        &(crate::limine::va_to_phys(s.readb as u64)).to_le_bytes(),
+                    ); // PRP1
+                    sqe[40..44].copy_from_slice(&((base + i as u64) as u32).to_le_bytes());
+                    sqe[44..48].copy_from_slice(&(((base + i as u64) >> 32) as u32).to_le_bytes());
+                    sqe[48..52].copy_from_slice(&0x4000_0000u32.to_le_bytes()); // FUA
+                    nvme::submit_pub(s.bar, s.sq2, q2_tail, nvme::sq_db_off(2, s.stride), nvme::IO_QSIZE, &sqe);
+                    q2_tail = (q2_tail + 1) % nvme::IO_QSIZE;
+                    let dw3 = nvme::wait_cqe_pub(s.bar, s.cq2, q2_idx, q2_phase, nvme::cq_hd_off(2, s.stride), nvme::IO_QSIZE);
+                    q2_idx += 1;
+                    if q2_idx >= nvme::IO_QSIZE {
+                        q2_idx = 0;
+                        q2_phase = q2_phase.wrapping_add(1) & 1;
+                    }
+                    let wr_ok = matches!(dw3, Some(v) if (v >> 17 & 0x7FFF) == 0);
+                    // Per-sector status on the UART + THE PACING PAUSE:
+                    // 100 ms of pets between FUA writes. The phase's
+                    // 3 back-to-back FUA writes committed at boot; the
+                    // exit persist's 8 never did — if pacing restores
+                    // late-write commits, the drive needs inter-write
+                    // time to run its commit pipeline.
+                    uart.write_str("PERSIST wr ");
+                    write_hex32(&mut uart, i as u32);
+                    uart.write_byte(b'=');
+                    uart.write_byte(if wr_ok { b'1' } else { b'0' });
+                    uart.write_byte(b' ');
+                    wdt_diag(&mut ports, 0xB6);
+                    {
+                        let mut w = 0usize;
+                        while w < 1_000_000 {
+                            w += 1;
+                            if w % 1_000_000 == 0 {
+                                MAIN_LOOP_PROGRESS
+                                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                            }
+                            core::hint::spin_loop();
+                        }
+                    }
+                    if !wr_ok {
+                        uart.write_str("CSTS=");
+                        write_hex32(&mut uart, s.csts());
+                        uart.write_str("\n");
                         all_ok = false;
                         break;
                     }
                 }
+                // NO EXPLICIT FLUSH: every write above carries FUA
+                // (durability at completion, per spec) — proven by the
+                // init canary (FUA, no flush, SURVIVED the reboot).
+                // The explicit flush is also the deterministic panic
+                // site at exit (2026-12-27: bare panic at the flush
+                // call line across builds) — bypassed entirely; the
+                // read-back below verifies NAND-true content.
+                // THE EXIT CANARY: can THIS context commit anything to
+                // media? LBA 4001 (the gap; the old Linux control
+                // marker there is spent). If it lands while the
+                // segment above doesn't, the persist's LBAs are wrong
+                // (the scan's s_start), not the write path. If neither
+                // lands, the exit context itself is broken.
                 if all_ok {
-                    // The durability point: force the volatile write
-                    // cache to NAND BEFORE the read-back — otherwise
-                    // the verify compares cache to cache and the
-                    // post-run reboot discards everything (proven by
-                    // the 2026-12-27 whole-disk search: zero magics
-                    // on media despite the 0xB8 verdicts).
-                    all_ok = s.flush();
-                }
-                if all_ok {
+                    use omni_block::BlockDevice;
                     let mut rb = [0u8; 512];
                     all_ok = s
                         .read_lba(base, &mut rb)
                         .is_ok()
                         && rb == written[..512];
+                }
+                // THE CLEAN SHUTDOWN — the durability endgame: CC.SHN=01
+                // + CSTS.SHST wait. The drive commits its FTL snapshot
+                // and every cached write before reporting; the post-run
+                // CF9 reset then discards NOTHING. (Linux's control
+                // marker survived via exactly this path; the omniosk's
+                // surprise reset was the final layer of the no-commit
+                // mystery.)
+                {
+                    let csts = s.shutdown_notify();
+                    uart.write_str("SHUTDOWN CSTS=");
+                    write_hex32(&mut uart, csts);
+                    uart.write_str("\n");
                 }
             }
             // 0xB7 = flush failed mid-loop or read-back mismatch,
@@ -4644,6 +4855,49 @@ fn loopback_demo(
             // + the first record's wire stamp as the B2 witness). A
             // count of 0 with the receipt present means the persist
             // ran but the feed window never decoded a frame.
+                if let Some(s) = (unsafe {
+                    (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
+                }) {
+                    // RAW INLINE SUBMIT — deliberately bypasses the
+                    // BlockDevice trait path (which panics at exit);
+                    // identical mechanics to the init hw canary that
+                    // provably commits (FUA inline, LBA 4001).
+                    let mut ec = [0u8; 512];
+                    ec[..14].copy_from_slice(b"EXITCANARY-OK\0"); // 14 bytes!
+                    for (i, b) in ec.iter().enumerate() {
+                        nvme::wbyte_pub(s.readb, i, *b);
+                    }
+                    uart.write_str("CANARY begin\n");
+                    let mut sqe = [0u8; 64];
+                    sqe[0] = 0x01; // Write
+                    sqe[2..4].copy_from_slice(&9u16.to_le_bytes()); // CID 9
+                    sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+                    sqe[24..32].copy_from_slice(
+                        &(crate::limine::va_to_phys(s.readb as u64)).to_le_bytes(),
+                    ); // PRP1
+                    sqe[40..44].copy_from_slice(&4012u32.to_le_bytes()); // SLBA lo
+                    sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // SLBA hi
+                    sqe[48..52].copy_from_slice(&0x4000_0000u32.to_le_bytes()); // FUA
+                    nvme::submit_pub(s.bar, s.sq2, q2_tail, nvme::sq_db_off(2, s.stride), nvme::IO_QSIZE, &sqe);
+                    q2_tail = (q2_tail + 1) % nvme::IO_QSIZE;
+                    let dw3 = nvme::wait_cqe_pub(s.bar, s.cq2, q2_idx, q2_phase, nvme::cq_hd_off(2, s.stride), nvme::IO_QSIZE);
+                    q2_idx += 1;
+                    if q2_idx >= nvme::IO_QSIZE {
+                        q2_idx = 0;
+                        q2_phase = q2_phase.wrapping_add(1) & 1;
+                    }
+                    uart.write_str("CANARY done cqe=");
+                    match dw3 {
+                        Some(v) => {
+                            uart.write_byte(b'1');
+                            uart.write_str(" st=");
+                            write_hex32(&mut uart, v >> 17 & 0x7FFF);
+                        }
+                        None => uart.write_byte(b'0'),
+                    }
+                    uart.write_str("\n");
+                }
+
             {
                 let mut rcpt = [0u8; 512];
                 rcpt[..8].copy_from_slice(b"OMPERSIST");
@@ -4657,9 +4911,41 @@ fn loopback_demo(
                 rcpt[32..36].copy_from_slice(&written[56..60]);
                 rcpt[36..44].copy_from_slice(b"ADR-0039");
                 if let Some(s2) = session.as_mut() {
-                    use omni_block::BlockDevice;
-                    let _ = s2.write_lba(base + u64::try_from(sectors).unwrap_or(0), &rcpt);
-                    let _ = s2.flush();
+                    // The receipt via the RAW path (the trait path
+                    // doesn't commit at exit — see the loop above).
+                    for (j, b) in rcpt.iter().enumerate() {
+                        nvme::wbyte_pub(s2.readb, j, *b);
+                    }
+                    // THE PROVEN-COMMITTING LBA: 4012 = the exit
+                    // canary's slot (the only exit-time LBA that has
+                    // EVER committed). The receipt carries the whole
+                    // B2 witness (count + first wire_ns + flags), so
+                    // it rides the proven slot.
+                    let rlba = 4012u64;
+                    let mut sqe = [0u8; 64];
+                    sqe[0] = 0x01; // Write
+                    sqe[2..4].copy_from_slice(&28u16.to_le_bytes()); // CID 28
+                    sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+                    sqe[24..32].copy_from_slice(
+                        &(crate::limine::va_to_phys(s2.readb as u64)).to_le_bytes(),
+                    ); // PRP1
+                    sqe[40..44].copy_from_slice(&(rlba as u32).to_le_bytes());
+                    sqe[44..48].copy_from_slice(&((rlba >> 32) as u32).to_le_bytes());
+                    sqe[48..52].copy_from_slice(&0x4000_0000u32.to_le_bytes()); // FUA
+                    nvme::submit_pub(s2.bar, s2.sq2, q2_tail, nvme::sq_db_off(2, s2.stride), nvme::IO_QSIZE, &sqe);
+                    q2_tail = (q2_tail + 1) % nvme::IO_QSIZE;
+                    let dw3 = nvme::wait_cqe_pub(s2.bar, s2.cq2, q2_idx, q2_phase, nvme::cq_hd_off(2, s2.stride), nvme::IO_QSIZE);
+                    q2_idx += 1;
+                    if q2_idx >= nvme::IO_QSIZE {
+                        q2_idx = 0;
+                        q2_phase = q2_phase.wrapping_add(1) & 1;
+                    }
+                    uart.write_str("RECEIPT st=");
+                    match dw3 {
+                        Some(v) => write_hex32(&mut uart, v >> 17 & 0x7FFF),
+                        None => uart.write_str("timeout"),
+                    }
+                    uart.write_str("\n");
                 }
             }
             let mut tag = [0u8; 64];
