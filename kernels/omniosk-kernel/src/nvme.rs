@@ -141,6 +141,15 @@ fn submit(
         let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         mmio32w(slot, i * 4, v);
     }
+    // THE STORE FENCE: the SQE stores are cacheable (WB) writes that
+    // sit in the store buffer; the doorbell is an uncacheable (UC)
+    // MMIO store that can drain BEFORE them on real silicon. Without
+    // the fence the device fetches a partial/empty SQE — commands
+    // silently never execute, nondeterministically, worse under
+    // cache pressure (QEMU never reproduces it; real hardware did,
+    // 2026-12-28). sfence orders all prior stores before all later
+    // stores, making the SQE globally visible before the ring.
+    unsafe { core::arch::asm!("sfence", options(nomem)) };
     // The doorbell is the new tail INDEX, wrapped by the queue depth —
     // a raw tail+1 at the last slot rings `qsize`, which the device
     // rejects as beyond the queue (found by the OTA gate: the 64th
@@ -612,6 +621,70 @@ pub fn nic_dmas_off() -> usize {
         }
         if b > 8 {
             break; // the depth bound: the NICs hang within the first buses
+        }
+    }
+    n
+}
+
+/// Disables PCIe ASPM (L0s + L1) for ONE device: walks its capability
+/// list and clears the Active State Power Management bits in every
+/// Link Control register found.
+fn aspm_off_one(b: u32, d: u32, f: u32) {
+    let mut cp = cfg32_fn(b, d, f, 0x34) & 0xFF;
+    for _ in 0..16 {
+        if cp == 0 {
+            break;
+        }
+        let cap = cfg32_fn(b, d, f, cp);
+        if cap & 0xFF == 0x10 {
+            // The PCIe capability: the Link Control at +0x10, the
+            // ASPM field at bits [1:0].
+            let lctl = cp + 0x10;
+            let raw = cfg32_fn(b, d, f, lctl);
+            if raw & 0x3 != 0 {
+                cfg32_fn_wr(b, d, f, lctl, raw & 0xFFFF_FFFC);
+            }
+            return;
+        }
+        cp = (cap >> 8) & 0xFF;
+    }
+}
+
+/// Disables PCIe ASPM for the NVMe device AND every root port /
+/// downstream bridge on the early buses: the drive's link enters
+/// L1.2 after ~10 minutes of light traffic, its DMA wake then fails
+/// (the #MC machine-check + the write-data mismatch evidence,
+/// 2026-12-28), and the drive's commit pipeline wedges — exit-time
+/// writes complete status-0 and never reach NAND. The boot's ASPM
+/// config comes from the firmware; the kernel clears it for the
+/// NVMe's subtree and leaves everything else alone.
+pub fn aspm_off() -> usize {
+    let mut n = 0usize;
+    // The NVMe device itself.
+    if let Some((b, d, f)) = scan_bus_for_class(0, 0, 0x0108) {
+        aspm_off_one(b, d, f);
+        n += 1;
+    }
+    // The bridges (the class 0x0604): the root ports and the
+    // downstream ports — the NVMe hangs behind one of them.
+    for b in 0..8u32 {
+        for d in 0..32u32 {
+            for f in 0..8u32 {
+                if cfg32_fn(b, d, f, 0x00) == 0xFFFF_FFFF {
+                    continue;
+                }
+                let class = cfg32_fn(b, d, f, 0x08) >> 8;
+                if (class >> 8) == 0x0604 {
+                    aspm_off_one(b, d, f);
+                    n += 1;
+                }
+            }
+            if cfg32_fn(b, d, 0, 0x00) == 0xFFFF_FFFF {
+                break;
+            }
+        }
+        if b > 4 {
+            break;
         }
     }
     n

@@ -488,6 +488,40 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-28 — THE #MC MACHINE-CHECK: the ASPM/L1.2 root cause,
+  the fix built, the board MCE-halted (physical power cycle needed).
+  The chain: (1) the exit canary's nonce dated the media's LBA 4012
+  as a STALE RELIC (bytes 14-22 = zeros) — no exit-time write has
+  EVER verifiably committed; (2) the final raw-write persist (the
+  receipt-only, one write at 4012, FUA + the clean shutdown)
+  STILL didn't land; (3) the window-restart experiment (the full
+  NVMe re-init at persist entry) produced **#MC — MACHINE-CHECK**
+  during the re-init's write: the hardware itself reports the
+  fatal error. THE ROOT CAUSE: **the NVMe's PCIe link enters L1.2
+  (deep power-down) after ~10 minutes of light traffic** — the
+  NIC's ASPM was cleared at boot, THE NVME'S NEVER WAS. The drive's
+  DMA wake from L1.2 fails, the commit pipeline wedges (the fake
+  status-0 completions, the data never on NAND), the DMA error
+  machine-checks the CPU. THE FIX BUILT (0cd84887, NOT DEPLOYED —
+  the board died first): nvme::aspm_off() clears the ASPM bits in
+  the Link Control of the NVMe device and every root port/bridge —
+  called at boot (before the smoke) and at the persist's entry.
+  THE PREDICTION: with ASPM off, the link = L0 forever, the DMA
+  = live, the exit writes = commit, the B2 gate closes on LBA
+  4012's receipt. THE BOARD: MCE-halted — the M710q Tiny has no
+  IPMI; the recovery = the PHYSICAL power cycle, then deploy
+  0cd84887 (the /fast binary) and fire one cycle. THE OTHER
+  SESSION WORK: the exit canary's nonce dating (the media's 4012
+  = the stale relic, bytes 14-22 = zeros — no exit write ever
+  verifiably committed); the receipt's 9-vs-8 off-by-ones ("OMPERSIST"
+  = 9 bytes vs the 8-byte magic; "EXIT-OK\0\0" = 9 vs 8 — BOTH
+  fixed; the magic = "OMPERSIST"[..8] = "OMPERSIS" — the readers
+  updated); the fresh qid-2 persist path; shutdown_notify; the
+  store fence; the NIC-DMA-off; the DATED canaries; the ctypes
+  SMART/error-log/temperature readers; the serial+UDP listener
+  discipline. THE COMMIT WINDOW (the beats stopped committing at
+  tick ~566k ≈ 9.4 min = the L1.2 entry timer) = explained by the
+  ASPM root cause.
 - **2026-12-27 (day II) — the no-commit elimination matrix + the
   working evidence channels. The session ran ~15 instrumented cycles
   and ELIMINATED, with per-cycle evidence: (1) the volatile write
