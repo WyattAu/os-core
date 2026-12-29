@@ -1291,6 +1291,13 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     for (i, b) in WRT_MAGIC.iter().enumerate() {
         wbyte(readb, i, *b);
     }
+    // THE DATE STAMP: the tick count at write time — the identical
+    // bytes across runs made the init commits unfalsifiable; the
+    // nonce at [15..23] dates every canary landing.
+    let nonce = crate::TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) as u64;
+    for (j, b) in nonce.to_le_bytes().iter().enumerate() {
+        wbyte(readb, 15 + j, *b);
+    }
     let mut sqe = [0u8; 64];
     sqe[0] = 0x01; // Write
     sqe[2..4].copy_from_slice(&5u16.to_le_bytes()); // CID 5
