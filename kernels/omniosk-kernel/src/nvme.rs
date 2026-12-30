@@ -10,6 +10,7 @@
 //! Everything here is `unsafe` by package policy (ADR-0013 boundary).
 
 use omniosk::serial::{PortIo, Serial, COM1};
+use units::bytes;
 
 /// Page-aligned scratch: admin queues, identify data, I/O queues, read data.
 #[repr(C, align(4096))]
@@ -956,9 +957,9 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
     if hmpre > 0 {
         let want = u64::from(hmpre) * 4096;
         let need_min = u64::from(hmmin) * 4096;
-        let mut carve = want.min(256 * 1024 * 1024);
+        let mut carve = want.min(256 * bytes::MIB);
         if need_min > carve {
-            carve = need_min.min(256 * 1024 * 1024);
+            carve = need_min.min(256 * bytes::MIB);
         }
         if carve > 8192 {
             if let Some((entries, count)) = crate::limine::memmap() {
@@ -1023,7 +1024,7 @@ pub fn smoke(p: &NvmePages, hw: bool) -> Option<NvmeSession> {
                         uart.write_str("NVME HMB: hmpre=");
                         write_hex(&mut uart, hmpre);
                         uart.write_str(" carve=");
-                        write_hex(&mut uart, (carve / (1024 * 1024)) as u32);
+                        write_hex(&mut uart, (carve / bytes::MIB) as u32);
                         uart.write_str("MB status=");
                         write_hex(&mut uart, dw3);
                         uart.write_str("\n");

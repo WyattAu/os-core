@@ -18,6 +18,7 @@ omni-task = { path = "../../crates/omni-task" }
 omni-md = { path = "../../crates/omni-md" }
 omni-tick = { path = "../../crates/omni-tick" }
 omni-block = { path = "../../crates/omni-block" }
+units-kit = "0.2"
 
 [profile.release]
 panic = "abort"
