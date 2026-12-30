@@ -488,6 +488,22 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-29/30 — THE RECEIPT ON MEDIA: the exit persist proven
+  end-to-end. The unplug-replug (the PSU latch reset) → the stable
+  boot → the fire → the receipt at LBA 4008: magic=OMPERSIS,
+  verdict=1 (all sectors written+verified), wire_ns=0, the nonce
+  =566,400 (the exit tick — the receipt survived the reset, dated
+  at the window's edge). THE PERSIST MECHANISM = PROVEN: the
+  single FUA write to the hot LBA 4008 (the heartbeat's beat
+  sector, written ~600x per run — the drive's writeback drains
+  only the hot cache lines; one-shot cold-LBA writes never commit)
+  + the clean shutdown (the only commit trigger). The B2 witness
+  now needs ONE thing: wire_ns ≠ 0 = THE WIRE FEED DURING THE RUN
+  (feed_send.py → the board's RTL → task_rx → SEG_BUF). The
+  loopback runs decode into the AP counters (apdec 19-24), not
+  SEG_BUF — the wire feed is the missing input. The next cycle =
+  feed_send during the run + the persist → LBA 4008 with
+  wire_ns ≠ 0 → THE B2 GATE CLOSES.
 - **2026-12-28 — THE #MC MACHINE-CHECK: the ASPM/L1.2 root cause,
   the fix built, the board MCE-halted (physical power cycle needed).
   The chain: (1) the exit canary's nonce dated the media's LBA 4012
