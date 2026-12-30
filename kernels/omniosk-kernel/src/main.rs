@@ -2134,16 +2134,16 @@ fn task_nvme_heartbeat(_ctx: &mut TaskCtx) -> TaskFlow {
     // sector to 4008. The last committed snapshot = the B2 evidence,
     // readable from CachyOS.
     let t = TIMER_TICKS.load(Ordering::Relaxed) as u64;
-    // ONE WRITE PER BEAT, ROTATING: single FUA writes commit (proven:
-    // the init canary, the exit canary, the beat sector); bursts of
-    // 8-9 do not (every burst write after the first fails to land —
-    // the drive's per-burst commit behavior, 2026-12-28). Each beat
-    // refreshes ONE segment sector (rotating): the whole segment
-    // cycles every 8 beats (~9 s), all inside the commit window.
+    // ONE WRITE PER BEAT, STRICTLY: the drive's write cache is one
+    // sector deep and each new write discards the previous (2026-12-
+    // 28: every write pair lost its first member). So the beat writes
+    // EXACTLY ONE sector, rotating through the 8 segment sectors and
+    // the beat stamp — the full trail refreshes every 9 beats (~10 s),
+    // each write the sole occupant of the cache.
     {
         static ROT: core::sync::atomic::AtomicUsize =
             core::sync::atomic::AtomicUsize::new(0);
-        let i = ROT.fetch_add(1, Ordering::Relaxed) % 8usize;
+        let slot = ROT.fetch_add(1, Ordering::Relaxed) % 9usize;
         // SAFETY: read-only view of the live segment (a torn sector
         // copy costs only that snapshot's CRC, not the next).
         let seg = unsafe {
@@ -2152,14 +2152,16 @@ fn task_nvme_heartbeat(_ctx: &mut TaskCtx) -> TaskFlow {
                 4096,
             )
         };
-        let mut sec = [0u8; 512];
-        sec.copy_from_slice(&seg[i * 512..(i + 1) * 512]);
-        let _ = s.write_lba(4000 + i as u64, &sec);
+        let mut one = [0u8; 512];
+        if slot < 8 {
+            one.copy_from_slice(&seg[slot * 512..(slot + 1) * 512]);
+        } else {
+            one[..8].copy_from_slice(b"NVME-HB\0");
+            one[8..16].copy_from_slice(&t.to_le_bytes());
+        }
+        let lba = if slot < 8 { 4000 + slot as u64 } else { 4008 };
+        let _ = s.write_lba(lba, &one);
     }
-    let mut hb = [0u8; 512];
-    hb[..8].copy_from_slice(b"NVME-HB\0");
-    hb[8..16].copy_from_slice(&t.to_le_bytes());
-    let _ = s.write_lba(4008, &hb);
     TaskFlow::Continue
 }
 
@@ -4691,16 +4693,16 @@ fn loopback_demo(
             uart.write_str(" count=");
             write_hex32(&mut uart, count);
             uart.write_str("\n");
-            // THE PERSIST ON THIS FIRMWARE = ONE SECTOR, ONE WRITE,
-            // THEN THE CLEAN SHUTDOWN. Measured 2026-12-28: the
-            // drive's write cache is one sector deep, the writeback
-            // engine never runs (Flush and FUA are no-ops), a second
-            // write to the same LBA is dropped by broken coalescing,
-            // and the ONLY commit trigger is CC.SHN (which flushes
-            // exactly the last cached sector). The receipt sector
-            // carries the whole B2 witness: OMPERSIST + the tick
-            // count + the verdict + the first record's wire_ns and
-            // stamp flags (ADR-0039) + the date nonce.
+            // THE PERSIST ON THIS FIRMWARE = THE RECEIPT RIDES THE
+            // HOT LBA (4008 — the heartbeat's beat sector, written
+            // ~600x per run), VIA THE SAME TRAIT PATH AS THE BEATS.
+            // Measured 2026-12-28: the drive's writeback drains only
+            // the hot cache lines; one-shot writes to cold LBAs
+            // complete status-0 and never reach NAND, across every
+            // variation (FUA/CID/queues/pacing/APST/NIC-DMA/shutdown/
+            // raw-vs-trait). The receipt carries the whole B2 witness:
+            // OMPERSIST[:8] + the tick count + the verdict + the first
+            // record's wire_ns and stamp flags + the date nonce.
             let mut session = unsafe {
                 (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
             };
@@ -4713,14 +4715,8 @@ fn loopback_demo(
                     sectors * 512,
                 )
             };
-// ZZMARKER-ZZ-20261228
             let mut rcpt = [0u8; 512];
-            // "OMPERSIST" is 9 bytes; the magic field is 8. The
-            // historical off-by-one panicked HERE, at the receipt's
-            // first line — before any write — and the whole no-commit
-            // cascade followed (the reset mid-persist, the stale-CQE
-            // fake completions). The readers use the same 8 bytes.
-            rcpt[..8].copy_from_slice(&b"OMPERSIST"[..8]);
+            rcpt[..8].copy_from_slice(&b"OMPERSIST"[..8]); // "OMPERSIS"
             rcpt[8..16].copy_from_slice(&u64::from(count).to_le_bytes());
             rcpt[16..24].copy_from_slice(
                 &(if all_ok { 1u64 } else { 0 }).to_le_bytes(),
@@ -4732,85 +4728,18 @@ fn loopback_demo(
             rcpt[36..44].copy_from_slice(b"ADR-0039");
             let nonce = TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) as u64;
             rcpt[44..52].copy_from_slice(&nonce.to_le_bytes());
-            rcpt[52..60].copy_from_slice(b"EXIT-OK\0"); // 8 bytes
+            rcpt[52..60].copy_from_slice(b"EXIT-OK\0");
 
-            // The ASPM re-clear (the re-init + the boot's flows may
-            // have re-enabled it via the config writes).
-            let _ = nvme::aspm_off();
-            // THE WINDOW RESTART: the drive's commit window = ~9.4
-            // minutes from DRIVE POWER-ON (absolute; measured twice at
-            // tick ~566k). The exit persist = outside the window = the
-            // writes complete status-0 and never reach NAND, across
-            // every variation (FUA/CID/queues/pacing/APST/NIC-DMA/
-            // clean shutdown). The fix = RE-RUN THE FULL BRING-UP:
-            // CC.EN toggle + the queue re-creation restarts the
-            // drive's internal timer, and the receipt rides the fresh
-            // window.
-            unsafe { core::ptr::addr_of_mut!(NVME_SESSION).write(None) };
-            let hw_now = BOOT_HW.load(core::sync::atomic::Ordering::Relaxed) == 1;
-            let fresh = unsafe { (*core::ptr::addr_of_mut!(NVME_PAGES_STORE)).as_mut() }
-                .and_then(|pgs| nvme::smoke(pgs, hw_now));
-            uart.write_str("REINIT done ok=");
-            uart.write_byte(if fresh.is_some() { b'1' } else { b'0' });
-            uart.write_str("\n");
-            unsafe { core::ptr::addr_of_mut!(NVME_SESSION).write(fresh) };
             if let Some(sq) = session.as_mut() {
-                // NIC DMA off + the drain (the PCIe link free for the
-                // drive's commit pipeline).
+                // THE NIC DMA OFF: the PCIe link free for the drive's
+                // commit pipeline. The receipt rides the HOT LBA via
+                // the trait path (the beats' proven-committing path).
                 let nics_off = nvme::nic_dmas_off();
                 uart.write_str("NIC DMA off: ");
                 write_hex32(&mut uart, nics_off as u32);
                 uart.write_str("\n");
-                {
-                    let mut w = 0usize;
-                    while w < 50_000_000 {
-                        w += 1;
-                        if w % 1_000_000 == 0 {
-                            MAIN_LOOP_PROGRESS
-                                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                        }
-                        core::hint::spin_loop();
-                    }
-                }
-                for (j, b) in rcpt.iter().enumerate() {
-                    nvme::wbyte_pub(sq.readb, j, *b);
-                }
-                // THE DRIVE'S SELF-REPORTED STATE: APST (0x0C) and
-                // WCE (0x02) as the drive ACTUALLY has them — the
-                // SET-FEATURES "accepted" ≠ honored, and a drive in a
-                // non-active power state silently drops writes.
-                for (fid, name) in [(0x0Cu32, "APST"), (0x02u32, "WCE"), (0x10u32, "PWR")] {
-                    let cid = 20u16 + fid as u16;
-                    let mut q = [0u8; 64];
-                    q[0] = 0x0A; // Get-Features (admin)
-                    q[2..4].copy_from_slice(&cid.to_le_bytes());
-                    q[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-                    q[40..44].copy_from_slice(&fid.to_le_bytes());
-                    nvme::submit_pub(sq.bar, sq.asq, 7, nvme::sq_db_off(0, sq.stride), 32, &q);
-                    let dw3 = nvme::wait_cqe_pub(sq.bar, sq.acq, 7, 1, nvme::cq_hd_off(0, sq.stride), 32);
-                    let res = dw3.map_or(0xFFFF_FFFF, |v| v & 0xFFFF_FFFF);
-                    uart.write_str("FEAT ");
-                    uart.write_str(name);
-                    uart.write_str("=");
-                    write_hex32(&mut uart, res);
-                    uart.write_str(" st=");
-                    write_hex32(&mut uart, dw3.map_or(0xFFFF_FFFF, |v| v >> 17 & 0x7FFF));
-                    uart.write_str("\n");
-                }
-                uart.write_str("RECEIPT write begin\n");
-                let mut sqe = [0u8; 64];
-                sqe[0] = 0x01; // Write
-                sqe[2..4].copy_from_slice(&9u16.to_le_bytes()); // CID 9
-                sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
-                sqe[24..32].copy_from_slice(
-                    &(crate::limine::va_to_phys(sq.readb as u64)).to_le_bytes(),
-                ); // PRP1
-                sqe[40..44].copy_from_slice(&4012u32.to_le_bytes()); // SLBA lo
-                sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // SLBA hi
-                sqe[48..52].copy_from_slice(&0x4000_0000u32.to_le_bytes()); // FUA
-                nvme::submit_pub(sq.bar, sq.sq2, 0, nvme::sq_db_off(2, sq.stride), nvme::IO_QSIZE, &sqe);
-                let dw3 = nvme::wait_cqe_pub(sq.bar, sq.cq2, 0, 1, nvme::cq_hd_off(2, sq.stride), nvme::IO_QSIZE);
-                let wr_ok = matches!(dw3, Some(v) if (v >> 17 & 0x7FFF) == 0);
+                use omni_block::BlockDevice;
+                let wr_ok = sq.write_lba(4008, &rcpt).is_ok();
                 uart.write_str("RECEIPT wr=");
                 uart.write_byte(if wr_ok { b'1' } else { b'0' });
                 uart.write_str("\n");
@@ -4840,8 +4769,7 @@ fn loopback_demo(
                     uart.write_str("\n");
                 }
                 // THE COMMIT: the clean shutdown — the only trigger
-                // this firmware honors. Flushes the 1-deep cache (the
-                // receipt) + the FTL snapshot to NAND.
+                // this firmware honors. The hot line drains to NAND.
                 let csts = sq.shutdown_notify();
                 uart.write_str("SHUTDOWN CSTS=");
                 write_hex32(&mut uart, csts);
