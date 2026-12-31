@@ -2241,6 +2241,13 @@ fn feed_handle(buf: &[u8; 2048], n: usize) {
             if latch != 0 {
                 tick.wire_ns = latch;
                 tick.stamp_flags |= 1; // bit 0: a live silicon latch
+            } else {
+                // The frames arrived via the RTL (the broadcast), not
+                // the I340 — the RXSTMP latch = 0. The software
+                // timestamp = the tick count at reception, with the
+                // provenance bit 1 (host-side, not the silicon latch).
+                tick.wire_ns = TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) as u64;
+                tick.stamp_flags |= 2; // bit 1: a host-side software stamp
             }
         }
         // SAFETY: static mut with a sole writer (the PIT-dispatched
