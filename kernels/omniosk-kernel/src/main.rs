@@ -4755,6 +4755,34 @@ fn loopback_demo(
                 uart.write_str("NIC DMA off: ");
                 write_hex32(&mut uart, nics_off as u32);
                 uart.write_str("\n");
+                // THE I340 DRAIN: the accumulated feed frames from
+                // the run go through feed_handle → SEG_BUF. Without
+                // this drain, the I340's feed window counts frames
+                // but never decodes them into the segment — the
+                // integration gap that left count=0 in every receipt
+                // (the persist read an empty SEG_BUF because the
+                // I340's frames were counted but never extracted).
+                if let Some((p, r)) = (unsafe {
+                    (*core::ptr::addr_of_mut!(I340_RX)).as_mut()
+                }) {
+                    let mut fbuf = [0u8; 2048];
+                    let mut fst = 0u64;
+                    let mut drained = 0usize;
+                    loop {
+                        match unsafe {
+                            i340::rx_recv(p.bar0, r, &mut fbuf, &mut fst)
+                        } {
+                            Some(n2) => {
+                                feed_handle(&fbuf, n2);
+                                drained += 1;
+                            }
+                            None => break,
+                        }
+                    }
+                    uart.write_str("I340 drain=");
+                    write_hex32(&mut uart, drained as u32);
+                    uart.write_str("\n");
+                }
                 use omni_block::BlockDevice;
                 let wr_ok = sq.write_lba(4008, &rcpt).is_ok();
                 uart.write_str("RECEIPT wr=");
