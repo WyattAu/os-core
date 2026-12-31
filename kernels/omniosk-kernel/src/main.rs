@@ -4826,8 +4826,9 @@ fn loopback_demo(
                 uart.write_str("SHUTDOWN CSTS=");
                 write_hex32(&mut uart, csts);
                 uart.write_str("\n");
-                wdt_diag(&mut ports, if wr_ok && (csts & 0x2 != 0) { 0xB8 } else { 0xB7 });
-                all_ok = wr_ok && (csts & 0x2 != 0);
+                let shst_complete = (csts >> 2) & 0x3 == 0x2;
+                wdt_diag(&mut ports, if wr_ok && shst_complete { 0xB8 } else { 0xB7 });
+                all_ok = wr_ok && shst_complete;
             }
 
             // The breadcrumbs: 0x82 = the tick count (low), 0x83 =
