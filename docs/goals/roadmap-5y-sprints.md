@@ -488,6 +488,28 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-30 — THE SWITCH-WIDE LOCKOUT: the feed channel's final
+  blocker. The receipt-only persist (the PS0-forced build) ran clean
+  (the receipt at 4008: OMPERSIS + verdict=1 + the nonce) but
+  count=0: NO feed input decoded. THE ARRIVAL TEST (the CachyOS-side
+  UDP listener): 240 frames sent (the unicast + the broadcast from
+  the workstation) — ZERO received by the board's UP stack. THE
+  SWITCH = THE STORM-CONTROL LOCKOUT: the port-level (then
+  switch-wide) suppression = latched from the day's feed storms, and
+  ADR-0038's exact precedent: "suppressing even ARP", refreshing on
+  suppressed traffic — the test feeds themselves refreshed the
+  lockout. THE FEED CHANNEL = DEAD FOR HOURS. THE PROTOCOL (the
+  next session): (1) the switch's reboot (the managed switch = the
+  INSTANT lockout reset) or the absolute silence (~1-3 h); (2) the
+  fire; (3) the SHORT feed first (the 30 s @ 20 pps = the arrival
+  test via the board's CachyOS listener!); (4) the full feed
+  (480 s @ 100 Hz — under the trip threshold per ADR-0038's
+  calibration: "100 fps sustained × 60 s delivered 6000/6000" on a
+  fresh LAN); (5) the exit persist → the receipt with wire_ns ≠ 0
+  → B2 CLOSES. The drive's power-state force (force_ps0) + the
+  shutdown = the working persist (the receipt committed ✓ proven
+  twice); the stamps (wire_ns) = the tranche-4 advanced descriptors
+  (the queued work — the TS bit was reverted when it wedged RX).
 - **2026-12-29/30 — THE RECEIPT ON MEDIA: the exit persist proven
   end-to-end. The unplug-replug (the PSU latch reset) → the stable
   boot → the fire → the receipt at LBA 4008: magic=OMPERSIS,
