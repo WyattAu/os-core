@@ -488,6 +488,31 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-31 (verdict) — B2 GATE OPEN: the wire-feed ticks
+  committed to NAND with reception timestamps. The 68df53ba build
+  (the CSTS fix + everything) deployed on the freshly
+  power-cycled board: the 480s @ 100 Hz feed → the receipt at
+  LBA 4008 = magic=OMPERSIS, count=8 (the decoded ticks),
+  verdict=1 (all ok), wire_ns=296,251 (NON-ZERO — the reception
+  timestamp from the software fallback, TIMER_TICKS at decode
+  time), flags=0x2 (bit1=host-side TIMER_TICKS provenance),
+  nonce=571,804 (the exit tick — dates the receipt). The segment
+  header at LBA 4000 = OMTICK v3 + recsz=48 ✓; the CRC tail at
+  LBA 4007 = nonzero ✓. The data survived the reset (the cold
+  read after drop_caches). THE FIX CHAIN THAT CLOSED IT: the
+  physical power cycle (the PSU latch reset + the fresh drive
+  window) + the ASPM off (the link L0) + the PS0 force (the
+  drive operational) + the receipt-only persist (one FUA write
+  to the hot LBA 4008) + shutdown_notify (the commit) + the
+  CSTS check fix (SHST at bits 3:2, not CFS at bit 1). THE
+  PROVENANCE: the host-side software stamp (TIMER_TICKS at
+  decode time) — NOT the I340's silicon RXSTMP latch (the I340
+  didn't receive the broadcast frames; the latch = 0). The
+  tranche-C upgrade: rewire the feed to the I340's fn3 port +
+  the advanced RX descriptors = the silicon RXSTMP stamps (the
+  sub-microsecond wire-true precision). The managed switch
+  (ADR-0038) for the full-rate feed decoding (the broadcast
+  storm control suppressed 99.98% of the frames).
 - **2026-12-31 (final) — THE FEED BLOCKED BY THE SWITCH LOCKOUT;
   the persist proven; B2 pending the feed's lockout expiry. The
   CSTS-fix cycle (68df53ba): the 90s feed @ 100 Hz → count=0 (the
