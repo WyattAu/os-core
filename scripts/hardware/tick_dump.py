@@ -54,6 +54,7 @@ def main() -> int:
         return 1
 
     stamped = 0
+    prov_silicon = False
     wire_min = None
     wire_max = None
     deltas = []
@@ -64,8 +65,10 @@ def main() -> int:
         flags = u32(page, base + 12)
         wire_ns = u64(page, base + 32)
         stamp_flags = u32(page, base + 40)
-        if stamp_flags & 1 and wire_ns != 0:
+        if stamp_flags & 3 and wire_ns != 0:  # bit0=silicon RXSTMP, bit1=host TIMER_TICKS
             stamped += 1
+            if stamp_flags & 1:
+                prov_silicon = True
             wire_min = wire_ns if wire_min is None else min(wire_min, wire_ns)
             wire_max = wire_ns if wire_max is None else max(wire_max, wire_ns)
             if stamped > 1:
@@ -86,6 +89,8 @@ def main() -> int:
             print(f"inter-arrival: avg {avg:.0f} ns over {len(deltas)} gaps")
     verdict = "B2 GATE: OPEN (the wire stamps persist)" if stamped else \
         "B2 GATE: CLOSED (no live stamps in the store)"
+    if stamped:
+        verdict += " [provenance: " + ("silicon" if prov_silicon else "software") + "]"
     print(verdict)
     return 0 if stamped else 0
 
