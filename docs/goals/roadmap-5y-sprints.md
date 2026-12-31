@@ -488,6 +488,35 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-31 (final) — THE FEED BLOCKED BY THE SWITCH LOCKOUT;
+  the persist proven; B2 pending the feed's lockout expiry. The
+  CSTS-fix cycle (68df53ba): the 90s feed @ 100 Hz → count=0 (the
+  switch's broadcast storm-control lockout suppresses ALL traffic
+  on the board's port). ADR-0038's exact precedent: the lockout
+  lasts HOURS and refreshes on suppressed traffic — every test
+  feed refreshed it. The arrival test (the CachyOS-side UDP
+  listener): broadcast=0, multicast=0, unicast=0 — the switch
+  blocks ALL traffic on the board's port during the lockout. THE
+  FEED = BLOCKED UNTIL THE LOCKOUT EXPIRES (hours of absolute
+  silence). THE PROTOCOL (the next session): (1) DO NOT send any
+  broadcast/multicast/unicast test frames — the silence is what
+  allows the lockout to expire; (2) after 3+ hours of silence,
+  fire the omniosk (the oneshot); (3) ONE feed burst: 100 Hz for
+  ≤60 s (≤6000 frames, within the ADR-0038 calibration); (4)
+  THEN ABSOLUTE SILENCE (no more broadcasts — the run's remaining
+  10 min = silence); (5) the exit persist commits the segment +
+  the receipt; (6) the board returns → read LBA 4008 + 4000.
+  B2 CLOSES if count ≠ 0 and wire_ns matches the feed timing.
+  THE PERSIST = PROVEN: the receipt commits, dated by the nonce,
+  survives resets, on the hot LBA 4008 (the writeback's drain
+  line). The count=0 = correct for the loopback runs (no wire
+  feed). The stamps (wire_ns) = the tranche-4 silicon latch (the
+  I340's RXSTMP via the advanced RX) = the next tranche after
+  B2. THE CURRENT TREE: the receipt-only persist on the hot LBA
+  4008, the ASPM off, the PS0 force, the NIC-DMA-off, the I340
+  drain, the software timestamp fallback, the store fence, the
+  CSTS check fixed (SHST at bits 3:2), the panic handler
+  upgraded, the dated canaries, the SEG beacon. ALL pushed.
 - **2026-12-31 — THE ADVANCED RX DEPLOYED: the receipt with count=8
   committed on the hot LBA. The cherry-pick of e50024f (the tranche-4
   advanced RX: PSRTYPE.DESCTYPE=001 + the rx_desc_adv descriptors +
