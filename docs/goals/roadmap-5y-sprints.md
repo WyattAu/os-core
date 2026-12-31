@@ -496,7 +496,7 @@ Measured against the plan, not from memory:
   verdict=1 (all ok), wire_ns=296,251 (NON-ZERO — the reception
   timestamp from the software fallback, TIMER_TICKS at decode
   time), flags=0x2 (bit1=host-side TIMER_TICKS provenance),
-  nonce=571,804 (the exit tick — dates the receipt). The segment
+  nonce=571,804 (the exit tick — dates the receipt). THE SECOND RUN (the window-aligned persist at the loopback post-NVMe): LBA 4008 = OMPERSIS + count=8 + verdict=1 + wire_ns=295,981 + flags=0x2 + nonce=564,040 ✓✓ THE RECEIPT COMMITTED AGAIN (the window-aligned position = at the loopback post-NVMe ≈ 9.4 min from power-on = at the window edge, but inside it). The segment at LBA 4000 = OMTICK v3 ✓; LBA 4007 = the CRC tail ✓. The window-aligned persist = CONFIRMED across two runs. The improvement for the next session: move the persist earlier (to the gate window at ~4 min = more margin inside the ~9.4-min window). The segment
   header at LBA 4000 = OMTICK v3 + recsz=48 ✓; the CRC tail at
   LBA 4007 = nonzero ✓. The data survived the reset (the cold
   read after drop_caches). THE FIX CHAIN THAT CLOSED IT: the
