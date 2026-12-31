@@ -16,6 +16,8 @@ Exit code 0 = the segment parsed; 1 = no valid segment found.
 
 import struct
 import sys
+import zlib
+import zlib
 
 MAGIC = b"OMTICK\0\0"
 RECORD = 48
@@ -55,6 +57,7 @@ def main() -> int:
 
     stamped = 0
     prov_silicon = False
+    wire_stamps = []
     wire_min = None
     wire_max = None
     deltas = []
@@ -67,6 +70,7 @@ def main() -> int:
         stamp_flags = u32(page, base + 40)
         if stamp_flags & 3 and wire_ns != 0:  # bit0=silicon RXSTMP, bit1=host TIMER_TICKS
             stamped += 1
+            wire_stamps.append(wire_ns)
             if stamp_flags & 1:
                 prov_silicon = True
             wire_min = wire_ns if wire_min is None else min(wire_min, wire_ns)
@@ -86,11 +90,36 @@ def main() -> int:
         print(f"wire span: {span} ns over {stamped} stamps")
         if deltas:
             avg = sum(deltas) / len(deltas)
-            print(f"inter-arrival: avg {avg:.0f} ns over {len(deltas)} gaps")
+            sd = (sum((d - avg) ** 2 for d in deltas) / len(deltas)) ** 0.5 if len(deltas) > 1 else 0
+            ds = sorted(deltas)
+            print(f"inter-arrival: avg {avg:.0f} σ {sd:.0f} p50 {ds[len(ds)//2]} p90 {ds[int(len(ds)*0.9)]} p99 {ds[int(len(ds)*0.99)]} max {ds[-1]} ns over {len(ds)} gaps")
+            buckets = [("0-1μs", 1000), ("1-10μs", 10000), ("10-100μs", 100000), ("100μs-1ms", 1000000), (">1ms", 0)]
+            for label, thresh in buckets:
+                c = sum(1 for d in deltas if d < thresh) if thresh else sum(1 for d in deltas if d >= 1000000)
+                print(f"  {label}: {c}")
+    # THE STAMP MONOTONICITY CHECK: wire_ns should be monotonically
+    # increasing across the records. A decrease = the clock discontinuity.
+    monotonic = all(wire_stamps[i] <= wire_stamps[i+1] for i in range(len(wire_stamps)-1)) if len(wire_stamps) > 1 else True
+    print(f"stamp monotonicity: {'OK' if monotonic else 'VIOLATION'} across {len(wire_stamps)} stamps")
+    # THE CRC32 VALIDATION: the trailer at the segment's end validates
+    # the record region (the corruption catch).
+    crc_ok = False
+    if count > 0:
+        rec_end = 16 + count * RECORD
+        crc_off = 16 + count * RECORD
+        if crc_off + 4 <= len(page):
+            crc_stored = u32(page, crc_off)
+            crc_calc = zlib.crc32(page[16:16 + count * RECORD]) & 0xFFFFFFFF
+            crc_ok = crc_stored == crc_calc
+            print(f"CRC32: stored={crc_stored:#010x} computed={crc_calc:#010x} {'VALID' if crc_ok else 'CORRUPT'}")
+        else:
+            print(f"CRC32: offset {crc_off} beyond page ({len(page)} B)")
     verdict = "B2 GATE: OPEN (the wire stamps persist)" if stamped else \
         "B2 GATE: CLOSED (no live stamps in the store)"
     if stamped:
         verdict += " [provenance: " + ("silicon" if prov_silicon else "software") + "]"
+        verdict += " [crc: " + ("ok" if crc_ok else "BAD") + "]" if count > 0 else ""
+        verdict += " [monotonic: " + ("ok" if monotonic else "VIOLATION") + "]"
     print(verdict)
     return 0 if stamped else 0
 
