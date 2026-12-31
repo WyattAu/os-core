@@ -371,6 +371,39 @@ impl NvmeSession {
         mmio32(self.bar, 0x1C)
     }
 
+    /// Forces the active power state (PS0): Set-Features FID 0x10
+    /// (Power State), CDW11 bits [4:0] = 0. APST-disable is NOT
+    /// honored on this firmware (the WD bug class — the autonomous
+    /// PS3/PS4 transitions continue after the Set-Features
+    /// "accepts" the disable), so the host forces the operational
+    /// state directly: writes in PS0 reach NAND; writes in the
+    /// non-operational states complete status-0 into a cache that
+    /// never writes back (the no-commit root cause, 2026-12-28).
+    pub fn force_ps0(&mut self) -> bool {
+        let mut sqe = [0u8; 64];
+        sqe[0] = 0x09; // Set-Features (admin)
+        sqe[2..4].copy_from_slice(&30u16.to_le_bytes()); // CID 30
+        sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+        sqe[40..44].copy_from_slice(&0x10u32.to_le_bytes()); // CDW10: FID
+        sqe[44..48].copy_from_slice(&0u32.to_le_bytes()); // CDW11: PS = 0
+        submit(self.bar, self.asq, 8, sq_db_off(0, self.stride), 32, &sqe);
+        let dw3 = wait_cqe(self.bar, self.acq, 8, 1, cq_hd_off(0, self.stride), 32);
+        matches!(dw3, Some(v) if (v >> 17 & 0x7FFF) == 0)
+    }
+
+    /// Reads the current power state (Get-Features FID 0x10): the
+    /// result's bits [4:0] = the active PS. 0 = operational.
+    pub fn get_power_state(&mut self) -> u32 {
+        let mut sqe = [0u8; 64];
+        sqe[0] = 0x0A; // Get-Features (admin)
+        sqe[2..4].copy_from_slice(&31u16.to_le_bytes()); // CID 31
+        sqe[4..8].copy_from_slice(&1u32.to_le_bytes()); // NSID 1
+        sqe[40..44].copy_from_slice(&0x10u32.to_le_bytes()); // FID
+        submit(self.bar, self.asq, 9, sq_db_off(0, self.stride), 32, &sqe);
+        let dw3 = wait_cqe(self.bar, self.acq, 9, 1, cq_hd_off(0, self.stride), 32);
+        dw3.map_or(0xFFFF_FFFF, |v| v & 0xFFFF_FFFF)
+    }
+
     /// Clean shutdown: CC.SHN = 01 (normal shutdown notification),
     /// then poll CSTS.SHST until the controller reports completion
     /// (bounded; pets the stall watchdog through the wait). The drive

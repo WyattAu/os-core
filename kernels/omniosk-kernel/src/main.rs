@@ -4731,6 +4731,16 @@ fn loopback_demo(
             rcpt[52..60].copy_from_slice(b"EXIT-OK\0");
 
             if let Some(sq) = session.as_mut() {
+                // THE POWER STATE FORCE + the readback: PS0 = the
+                // operational state (the writes reach NAND); the
+                // readback names what the drive ACTUALLY reports.
+                let ps0_ok = sq.force_ps0();
+                let ps_now = sq.get_power_state() & 0xF;
+                uart.write_str("PS0 force=");
+                uart.write_byte(if ps0_ok { b'1' } else { b'0' });
+                uart.write_str(" ps_now=");
+                write_hex32(&mut uart, ps_now);
+                uart.write_str("\n");
                 // THE NIC DMA OFF: the PCIe link free for the drive's
                 // commit pipeline. The receipt rides the HOT LBA via
                 // the trait path (the beats' proven-committing path).
