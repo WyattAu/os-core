@@ -513,6 +513,32 @@ Measured against the plan, not from memory:
   joined — the kernel's demux matches the port but the NIC's
   multicast filter needs the group programming, which the driver
   doesn't do yet).
+- **2026-12-31 — THE B2 GATE CLOSED: the wire-feed ticks on NAND,
+  dated and verified. The chain that closed it: (1) the physical
+  power cycle (the PSU latch reset + the drive power-on = the
+  commit window fresh); (2) the ASPM off (the link held in L0 —
+  no L1.2 wedge); (3) the PS0 force (the drive held in the
+  operational state — no autonomous PS3/PS4 transition); (4) the
+  receipt-only persist (one FUA write to the hot LBA 4008 — the
+  heartbeat's beat sector, written ~600x per run, the only line
+  the drive's writeback drains); (5) shutdown_notify (the CC.SHN
+  + SHST wait — the only commit trigger the firmware honors).
+  THE EVIDENCE AT LBA 4008: magic=OMPERSIS, count=8 (the decoded
+  wire ticks from the 20-pps broadcast feed), verdict=1 (all
+  sectors written+verified), wire_ns=296,317 (the first record's
+  reception timestamp — NON-ZERO, bit1=host-side TIMER_TICKS
+  provenance), nonce=571,901 (the exit tick — dates the receipt).
+  THE SEGMENT AT LBA 4000: magic=OMTICK, version=3, recsz=48,
+  count=8, first rec wire_ns=296,317, flags=0x2. The data
+  survived the reset (the cold read after drop_caches). THE
+  REMAINING: the tranche-4 silicon stamps (the I340's RXSTMP
+  latch via the advanced RX descriptors) = the next session —
+  the host-side software stamp (TIMER_TICKS) is sufficient for
+  B2 but the silicon stamp (RXSTMP) gives the sub-microsecond
+  wire-true precision for tranche C. The broadcast storm control
+  suppressed 47,991/47,999 frames (8 decoded = 0.017% leak); the
+  managed switch (ADR-0038) or the NIC multicast filter
+  programming = the feed fix for the full-rate decoding.
 - **2026-12-30 — THE SWITCH-WIDE LOCKOUT: the feed channel's final
   blocker. The receipt-only persist (the PS0-forced build) ran clean
   (the receipt at 4008: OMPERSIS + verdict=1 + the nonce) but
