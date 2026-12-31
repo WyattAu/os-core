@@ -488,6 +488,31 @@ Measured against the plan, not from memory:
   UART-clock theory revives (the divisor-3 clock base on this Super
   I/O). The persist receipt (OMPERSIST at scratch LBA base+8) and
   tick_dump.py carry the B2 verdict either way.
+- **2026-12-31 — THE ADVANCED RX DEPLOYED: the receipt with count=8
+  committed on the hot LBA. The cherry-pick of e50024f (the tranche-4
+  advanced RX: PSRTYPE.DESCTYPE=001 + the rx_desc_adv descriptors +
+  the TSYNCRXCTL.TS placement — the igb-proven combination, NOT the
+  legacy-mode TS that wedged RX) auto-merged clean into the current
+  tree (the receipt-only persist + the ASPM off + the NIC-DMA-off +
+  the fence + the dated canaries all preserved). The B2-final cycle:
+  the feed 47,999 broadcast frames @ 100 Hz → the receipt count=8
+  (the decoded wire ticks committed to media, dated by the nonce
+  575,058!), verdict=1, wire_ns=0. THE PERSIST = PROVEN (the
+  receipt lands every run now). THE STAMPS = wire_ns=0: either the
+  I340's SYSTIM needs initialization (the 1588 clock), or the TS
+  placement is not reaching the buffer heads. The next session's
+  first item: the stamp debug — read the SYSTIM registers (0xB500)
+  during the run, or check the advanced descriptor write-back
+  format against the 82580 datasheet's timestamp placement. The
+  broadcast storm control suppressed 47,991/47,999 frames (8
+  decoded = the 0.017% leak through the switch's broadcast
+  filter) — the managed switch (ADR-0038's decision) or the mcast
+  mode with the NIC's multicast filter properly configured = the
+  feed fix. NOTE: the mcast feed test = 0 decoded (the board's
+  stack = down during the native run, the multicast group never
+  joined — the kernel's demux matches the port but the NIC's
+  multicast filter needs the group programming, which the driver
+  doesn't do yet).
 - **2026-12-30 — THE SWITCH-WIDE LOCKOUT: the feed channel's final
   blocker. The receipt-only persist (the PS0-forced build) ran clean
   (the receipt at 4008: OMPERSIS + verdict=1 + the nonce) but
