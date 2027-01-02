@@ -2128,6 +2128,13 @@ const FEED_PORT: u16 = 9990;
 static NVME_EXITING: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
+/// Set once the early window-aligned persist has run (the receipt
+/// written + the clean shutdown issued). The exit-path M4b persist is
+/// skipped when set — the controller is already shut down and a second
+/// receipt write would only stall on the disabled queue.
+static PERSIST_DONE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 fn task_nvme_heartbeat(_ctx: &mut TaskCtx) -> TaskFlow {
     use core::sync::atomic::Ordering;
     static HB: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -4381,6 +4388,116 @@ fn loopback_demo(
     // (or the dispatch hung inside — the D8/D9 pair names the span).
     wdt_diag(&mut ports, 0xD9); // post-witness needle
 
+    // ---- THE PERSIST (WINDOW-ALIGNED, EARLY): the persist runs HERE,
+    // right after the witness window (~5 min into the run — task_rx
+    // has decoded the RTL feed frames into SEG_BUF by now), well
+    // inside the ~9.4-min commit window (measured: the drive stops
+    // committing writes after ~566k ticks; the previous post-loopback
+    // position ran at tick 564k, at the window edge). The persist =
+    // ONE receipt write to the hot LBA 4008 (the heartbeat's beat
+    // sector, the only line the drive's writeback drains) + the clean
+    // shutdown (the only commit trigger the firmware honors). The I340
+    // drain decodes any remaining feed frames into SEG_BUF first.
+    {
+        // Stop the heartbeat task: no beat may overwrite the receipt
+        // line after this point.
+        NVME_EXITING.store(true, core::sync::atomic::Ordering::Relaxed);
+        // THE I340 DRAIN: the accumulated feed frames → feed_handle → SEG_BUF.
+        if let Some((p, r)) = (unsafe {
+            (*core::ptr::addr_of_mut!(I340_RX)).as_mut()
+        }) {
+            let mut fbuf = [0u8; 2048];
+            let mut fst = 0u64;
+            let mut drained = 0usize;
+            loop {
+                match unsafe { i340::rx_recv(p.bar0, r, &mut fbuf, &mut fst) } {
+                    Some(n2) => {
+                        feed_handle(&fbuf, n2);
+                        drained += 1;
+                    }
+                    None => break,
+                }
+            }
+            uart.write_str("I340 drain=");
+            write_hex32(&mut uart, drained as u32);
+            uart.write_str("\n");
+        }
+        // THE RECEIPT: the segment's count + the verdict + the first
+        // record's wire_ns and stamp_flags + the date nonce. Written
+        // to the hot LBA 4008 via the trait path, then shutdown_notify
+        // commits the hot line to NAND.
+        if let Some(sq) = (unsafe {
+            (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
+        }) {
+            use omni_block::BlockDevice;
+            let count = u32::from_le_bytes(
+                unsafe {
+                    core::ptr::read_volatile(
+                        core::ptr::addr_of!(SEG_BUF)
+                            .cast::<u8>()
+                            .add(12)
+                            .cast::<[u8; 4]>(),
+                    )
+                },
+            );
+            let mut rcpt = [0u8; 512];
+            rcpt[..8].copy_from_slice(&b"OMPERSIST"[..8]); // "OMPERSIS"
+            rcpt[8..16].copy_from_slice(&u64::from(count).to_le_bytes());
+            rcpt[16..24].copy_from_slice(
+                &(1u64).to_le_bytes(), // verdict: the persist block completed
+            );
+            // The first record's wire_ns + stamp_flags (the v3 record:
+            // it starts at 16, wire_ns at +32, flags at +40).
+            let written = unsafe {
+                core::slice::from_raw_parts(
+                    core::ptr::addr_of!(SEG_BUF).cast::<u8>(),
+                    4096,
+                )
+            };
+            rcpt[24..32].copy_from_slice(&written[48..56]);
+            rcpt[32..36].copy_from_slice(&written[56..60]);
+            rcpt[36..44].copy_from_slice(b"ADR-0039");
+            let nonce = TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) as u64;
+            rcpt[44..52].copy_from_slice(&nonce.to_le_bytes());
+            rcpt[52..60].copy_from_slice(b"EXIT-OK\0");
+            let wr_ok = sq.write_lba(4008, &rcpt).is_ok();
+            uart.write_str("RECEIPT wr=");
+            uart.write_byte(if wr_ok { b'1' } else { b'0' });
+            uart.write_str("\n");
+            // THE SEGMENT BEACON: the segment (4 KiB) rides the UDP
+            // beacon to the workstation — the B2 evidence channel that
+            // does not depend on the drive committing anything.
+            if let Some(nb) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
+                for i in 0..4usize {
+                    let off = i * 1024;
+                    let end = core::cmp::min(off + 1024, 4096usize);
+                    let mut pkt = [0u8; 8 + 1024];
+                    pkt[0] = b'S';
+                    pkt[1] = b'G';
+                    pkt[2] = i as u8;
+                    pkt[3] = 0xFF;
+                    pkt[4..8].copy_from_slice(&4096u32.to_le_bytes());
+                    pkt[8..8 + (end - off)].copy_from_slice(&written[off..end]);
+                    let _ = nb.send_udp([192, 168, 1, 1], 9933, 40969, &pkt[..8 + (end - off)]);
+                }
+            }
+            // THE COMMIT: the clean shutdown — the only trigger this
+            // firmware honors. The hot line (4008) drains to NAND.
+            let csts = sq.shutdown_notify();
+            let shst_complete = (csts >> 2) & 0x3 == 0x2;
+            uart.write_str("SHUTDOWN CSTS=");
+            write_hex32(&mut uart, csts);
+            uart.write_str(" shst_ok=");
+            uart.write_byte(if shst_complete { b'1' } else { b'0' });
+            uart.write_str("\n");
+            uart.write_str("RECEIPT nonce=");
+            write_hex32(&mut uart, (nonce >> 32) as u32);
+            write_hex32(&mut uart, nonce as u32);
+            uart.write_str("\n");
+            PERSIST_DONE.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     // ---- sleep: interrupt-driven halt for ~250 ms of ticks ----
     // PASS requires the elapsed ticks to track the request within
     // [40%, 250%] — validating the ~1 kHz calibration empirically
@@ -4485,112 +4602,6 @@ fn loopback_demo(
         LOOP_POST.store(post_sent, Ordering::Relaxed);
         LOOP_POST_RECV.store(post_recvd, Ordering::Relaxed);
         uart.write_str("I340: loopback post-NVMe complete\n");
-    }
-
-    // ---- THE PERSIST (WINDOW-ALIGNED): the persist runs HERE, at
-    // ~2 min into the run, well inside the ~9.4-min commit window.
-    // At the exit (~11.5 min), the window = closed and the drive's
-    // commit pipeline wedges — the writes complete status-0 but the
-    // data never reaches NAND (the no-commit root cause, 2026-12-28).
-    // The persist = ONE receipt write to the hot LBA 4008 (the
-    // heartbeat's beat sector, written ~600x per run, the only line
-    // the drive's writeback drains) + the clean shutdown (the only
-    // commit trigger the firmware honors). The I340 drain decodes the
-    // accumulated feed frames into SEG_BUF before the receipt.
-    {
-        // THE I340 DRAIN: the accumulated feed frames → feed_handle → SEG_BUF.
-        if let Some((p, r)) = (unsafe {
-            (*core::ptr::addr_of_mut!(I340_RX)).as_mut()
-        }) {
-            let mut fbuf = [0u8; 2048];
-            let mut fst = 0u64;
-            let mut drained = 0usize;
-            loop {
-                match unsafe { i340::rx_recv(p.bar0, r, &mut fbuf, &mut fst) } {
-                    Some(n2) => {
-                        feed_handle(&fbuf, n2);
-                        drained += 1;
-                    }
-                    None => break,
-                }
-            }
-            uart.write_str("I340 drain=");
-            write_hex32(&mut uart, drained as u32);
-            uart.write_str("\n");
-        }
-        // THE RECEIPT: the segment's count + the verdict + the first
-        // record's wire_ns and stamp_flags + the date nonce. Written
-        // to the hot LBA 4008 via the trait path, then shutdown_notify
-        // commits the hot line to NAND.
-        if let Some(sq) = (unsafe {
-            (*core::ptr::addr_of_mut!(NVME_SESSION)).as_mut()
-        }) {
-            use omni_block::BlockDevice;
-            let count = u32::from_le_bytes(
-                unsafe {
-                    core::ptr::read_volatile(
-                        core::ptr::addr_of!(SEG_BUF)
-                            .cast::<u8>()
-                            .add(12)
-                            .cast::<[u8; 4]>(),
-                    )
-                },
-            );
-            let mut rcpt = [0u8; 512];
-            rcpt[..8].copy_from_slice(&b"OMPERSIST"[..8]); // "OMPERSIS"
-            rcpt[8..16].copy_from_slice(&u64::from(count).to_le_bytes());
-            rcpt[16..24].copy_from_slice(
-                &(1u64).to_le_bytes(), // verdict: the persist block completed
-            );
-            // The first record's wire_ns + stamp_flags (the v3 record:
-            // it starts at 16, wire_ns at +32, flags at +40).
-            let written = unsafe {
-                core::slice::from_raw_parts(
-                    core::ptr::addr_of!(SEG_BUF).cast::<u8>(),
-                    4096,
-                )
-            };
-            rcpt[24..32].copy_from_slice(&written[48..56]);
-            rcpt[32..36].copy_from_slice(&written[56..60]);
-            rcpt[36..44].copy_from_slice(b"ADR-0039");
-            let nonce = TIMER_TICKS.load(core::sync::atomic::Ordering::Relaxed) as u64;
-            rcpt[44..52].copy_from_slice(&nonce.to_le_bytes());
-            rcpt[52..60].copy_from_slice(b"EXIT-OK\0");
-            let wr_ok = sq.write_lba(4008, &rcpt).is_ok();
-            uart.write_str("RECEIPT wr=");
-            uart.write_byte(if wr_ok { b'1' } else { b'0' });
-            uart.write_str("\n");
-            // THE SEGMENT BEACON: the segment (4 KiB) rides the UDP
-            // beacon to the workstation — the B2 evidence channel that
-            // does not depend on the drive committing anything.
-            if let Some(nb) = unsafe { (*core::ptr::addr_of_mut!(NIC_OPT)).as_mut() } {
-                for i in 0..4usize {
-                    let off = i * 1024;
-                    let end = core::cmp::min(off + 1024, 4096usize);
-                    let mut pkt = [0u8; 8 + 1024];
-                    pkt[0] = b'S';
-                    pkt[1] = b'G';
-                    pkt[2] = i as u8;
-                    pkt[3] = 0xFF;
-                    pkt[4..8].copy_from_slice(&4096u32.to_le_bytes());
-                    pkt[8..8 + (end - off)].copy_from_slice(&written[off..end]);
-                    let _ = nb.send_udp([192, 168, 1, 1], 9933, 40969, &pkt[..8 + (end - off)]);
-                }
-            }
-            // THE COMMIT: the clean shutdown — the only trigger this
-            // firmware honors. The hot line (4008) drains to NAND.
-            let csts = sq.shutdown_notify();
-            let shst_complete = (csts >> 2) & 0x3 == 0x2;
-            uart.write_str("SHUTDOWN CSTS=");
-            write_hex32(&mut uart, csts);
-            uart.write_str(" shst_ok=");
-            uart.write_byte(if shst_complete { b'1' } else { b'0' });
-            uart.write_str("\n");
-            uart.write_str("RECEIPT nonce=");
-            write_hex32(&mut uart, (nonce >> 32) as u32);
-            write_hex32(&mut uart, nonce as u32);
-            uart.write_str("\n");
-        }
     }
 
     uart.write_str("HALT (idle, 1 kHz tick)\n");
@@ -4809,7 +4820,9 @@ fn loopback_demo(
     // SCRATCH_START + 64.. via the proven write path and verified by
     // read-back of the first written sector. Independent verification:
     // CachyOS reads /dev/nvme0n1p3 afterwards.
-    {
+    // Skipped when the early window-aligned persist already ran: the
+    // controller is shut down and the receipt is already on the hot line.
+    if !PERSIST_DONE.load(core::sync::atomic::Ordering::Relaxed) {
         // SAFETY: static mut, sole writer (task_rx) — read-only here.
         let seg = core::ptr::addr_of!(SEG_BUF);
         let count = u32::from_le_bytes(
