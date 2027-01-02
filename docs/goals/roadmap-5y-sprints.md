@@ -41,6 +41,30 @@ sprints.
 
 Measured against the plan, not from memory:
 
+- **2027-01-02 — THE EARLY PERSIST: the window-aligned persist moved from
+  the post-NVMe loopback (~9.4 min, tick 564k, at the drive's
+  commit-window edge) to right after the witness window (~5 min, tick
+  296k, once task_rx has decoded the RTL feed frames into SEG_BUF) —
+  ~4.5 min more margin inside the ~9.4-min window.** The change
+  (281cb82): the persist block moved before SLEEP/AP/post-loopback;
+  NVME_EXITING stops the heartbeat task before the receipt write (no
+  beat can overwrite the hot LBA 4008); PERSIST_DONE skips the
+  exit-path M4b persist once the early persist has run (the controller
+  is already shut down; the exit path used to stall ~65 s and fail
+  wr=0). THE HARDWARE CYCLE: the receipt at LBA 4008 = OMPERSIS +
+  count=8 + verdict=1 + wire_ns=296,147 + flags=0x2 (host-side
+  TIMER_TICKS) + tag=ADR-0039 + tail=EXIT-OK + nonce=296,202 (≈4.9
+  min — vs 564,040 before; the drive's window edge is ~566k ticks).
+  LBA 4000 = OMTICK (nz=193), LBA 4007 = the CRC tail (nz=4); the
+  receipt survived the reset (cold read after drop_caches). The
+  serial: smoke-done tk=0x4848b (295,947), TASK FAIL (pre-existing
+  live=0), RECEIPT wr=1, SHUTDOWN CSTS=0x9 shst_ok=1, RECEIPT
+  nonce=0x4850a; the exit-path persist skipped (no PERSIST enter
+  line); RX 8 feed, 7 dec. The QEMU smoke also shows the early
+  receipt (wr=1, CSTS=0x9, nonce=0x112). THE REMAINING: the tranche-C
+  silicon RXSTMP stamps (the I340 fn3 rewire + the advanced RX) and
+  the managed switch (full-rate feed; the broadcast storm control
+  still leaks only 8 of 48,000 frames).
 - **2026-12-18 — the data-plane NIC link is UP on hardware (NIC tranche,
   gate 1 closed)**: the quad link sweep reports `sweep fn3 LU=1 LINK UP`
   through the unikernel's own SLU-only bring-up (chip-wide CTRL.RST
